@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../api/jellyfin_client.dart';
 import '../audio/android_eq.dart';
 import '../audio/eq_bridge.dart';
+import '../audio/memory_audio.dart';
 import '../models.dart';
 import 'app_exit.dart';
 import 'download_store.dart';
@@ -102,6 +103,17 @@ class PlayerController extends ChangeNotifier {
       }),
     );
     _subs.add(player.sequenceStateStream.listen((_) => notifyListeners()));
+    // Web : copies en mémoire autour du morceau en cours (voir _memSync).
+    if (kIsWeb) {
+      for (final Stream<Object?> s in [
+        player.currentIndexStream,
+        player.sequenceStream,
+        player.shuffleModeEnabledStream,
+        player.loopModeStream,
+      ]) {
+        _subs.add(s.listen((_) => _memSync()));
+      }
+    }
     _subs.add(
       player.positionStream.listen((p) {
         _lastPosition = p;
@@ -178,7 +190,9 @@ class PlayerController extends ChangeNotifier {
   /// lecteur (même en Wi-Fi avec « Appliquer même si téléchargé »).
   final Set<String> _forceLocal = {};
 
-  AudioSource _sourceFor(JItem t) {
+  /// [memory] : copie en mémoire à utiliser (web) ; [stream] : ignorer les
+  /// copies en mémoire.
+  AudioSource _sourceFor(JItem t, {String? memory, bool stream = false}) {
     final c = _client!;
     _items[t.id] = t;
     // Morceau téléchargé : lu depuis le téléphone (marche hors connexion et
@@ -209,6 +223,16 @@ class PlayerController extends ChangeNotifier {
       );
     }
     final kbps = forced ? _streamOverride[t.id] : _queueKbps;
+    // Web, qualité MP3 : copie déjà en mémoire (voir _memSync).
+    if (kIsWeb && kbps != null && !stream) {
+      if (memory ?? _memUrls[_memKey(t.id, '${kbps * 1000}')] case final mem?) {
+        return ProgressiveAudioSource(
+          Uri.parse(mem),
+          tag: tag,
+          duration: t.duration,
+        );
+      }
+    }
     // Android, qualité MP3 : flux en segments (HLS), pour des déplacements
     // rapides dans le morceau. Originale : le fichier tel quel (déjà
     // déplaçable). Web : les navigateurs ne lisent pas le HLS.
@@ -329,25 +353,213 @@ class PlayerController extends ChangeNotifier {
           if (_itemForSource(seq[i]) case final t? when d.isDownloaded(t.id))
             i: t,
     };
+    await _replaceSources(swap);
+  }
+
+  /// Remplace sur place les morceaux [swap] (index dans la file → morceau)
+  /// par leur version actuelle (_sourceFor), au même endroit de la file et,
+  /// pour le morceau en cours, à la même position.
+  Future<void> _replaceSources(
+    Map<int, JItem> swap, {
+    Map<int, String> memory = const {},
+    Set<int> stream = const {},
+  }) async {
     if (swap.isEmpty) return;
+    _replacing = true;
+    try {
+      await _replaceSourcesNow(swap, memory, stream);
+    } finally {
+      _replacing = false;
+    }
+    _onTrackChanged();
+    notifyListeners();
+  }
+
+  bool _replacing = false;
+
+  Future<void> _replaceSourcesNow(
+    Map<int, JItem> swap,
+    Map<int, String> memory,
+    Set<int> stream,
+  ) async {
     final cur = player.currentIndex;
-    final pos = player.position;
     final wasPlaying = player.playing;
     if (swap.containsKey(cur)) {
       _endCrossfade();
       if (wasPlaying) await player.pause();
     }
+    final pos = player.position;
     for (final MapEntry(key: i, value: t) in swap.entries) {
       final orderPos = player.effectiveIndices.indexOf(i);
       await player.removeAudioSourceAt(i);
       _order?.insertAtPosition = orderPos < 0 ? null : orderPos;
-      await player.insertAudioSource(i, _sourceFor(t));
+      await player.insertAudioSource(
+        i,
+        _sourceFor(t, memory: memory[i], stream: stream.contains(i)),
+      );
     }
     if (cur != null && swap.containsKey(cur)) {
       await player.seek(pos, index: cur);
       if (wasPlaying) player.play();
     }
     notifyListeners();
+  }
+
+  // --- Version web : chansons converties gardées en mémoire ---
+  //
+  // Jellyfin ne sait pas reprendre un flux converti en MP3 au milieu : quand
+  // le navigateur reprend un téléchargement interrompu (fréquent sur une
+  // longue chanson) ou se déplace dans la chanson, il reçoit la chanson
+  // depuis le début et la lecture gèle. La chanson en cours, la suivante et
+  // la précédente sont donc téléchargées en entier dans la mémoire du
+  // navigateur, puis lues depuis cette copie. La chanson lancée démarre tout
+  // de suite en flux et passe sur sa copie dès qu'elle est prête, à la même
+  // position. Qualité originale : rien à faire, Jellyfin reprend le fichier
+  // original correctement.
+
+  /// Copies prêtes : « id@débit » → adresse blob.
+  final Map<String, String> _memUrls = {};
+
+  /// Téléchargements en cours, même clé.
+  final Map<String, MemoryDownload> _memJobs = {};
+
+  /// Échecs : pas de nouvel essai avant la prochaine file.
+  final Set<String> _memFailed = {};
+
+  static String _memKey(String id, String bitrate) => '$id@$bitrate';
+
+  /// Flux converti par Jellyfin (pas l'original, pas une copie en mémoire).
+  static String? _transcodedBitrate(IndexedAudioSource s) {
+    if (s is! UriAudioSource || !s.uri.scheme.startsWith('http')) return null;
+    final b = s.uri.queryParameters['MaxStreamingBitrate'];
+    return b == null || b == '200000000' ? null : b;
+  }
+
+  String? _memKeyOfUrl(String url) {
+    for (final e in _memUrls.entries) {
+      if (e.value == url) return e.key;
+    }
+    return null;
+  }
+
+  bool _memBusy = false;
+  bool _memAgain = false;
+
+  /// Télécharge ce qui manque autour du morceau en cours, passe les morceaux
+  /// prêts sur leur copie et libère les copies devenues inutiles.
+  Future<void> _memSync() async {
+    if (!kIsWeb) return;
+    if (_memBusy) {
+      _memAgain = true;
+      return;
+    }
+    _memBusy = true;
+    try {
+      do {
+        _memAgain = false;
+        await _memStep();
+      } while (_memAgain);
+    } catch (_) {
+      // File modifiée pendant le remplacement : on réessaiera au prochain
+      // changement.
+    } finally {
+      _memBusy = false;
+    }
+  }
+
+  Future<void> _memStep() async {
+    final seq = player.sequence;
+    final cur = player.currentIndex;
+    final window = <int>{};
+    if (cur != null && cur < seq.length) {
+      final order = player.effectiveIndices;
+      final pos = order.indexOf(cur);
+      window.add(cur);
+      if (pos > 0) window.add(order[pos - 1]);
+      if (pos >= 0 && pos + 1 < order.length) {
+        window.add(order[pos + 1]);
+      } else if (player.loopMode == LoopMode.all && order.isNotEmpty) {
+        window.add(order.first);
+      }
+    }
+    final want = <String>{};
+    final toMemory = <int, JItem>{};
+    final memKeys = <int, String>{};
+    for (final i in window) {
+      final s = seq[i];
+      final t = _itemForSource(s);
+      if (t == null) continue;
+      if (s is UriAudioSource && s.uri.scheme == 'blob') {
+        if (_memKeyOfUrl(s.uri.toString()) case final k?) want.add(k);
+        continue;
+      }
+      final bitrate = _transcodedBitrate(s);
+      if (bitrate == null) continue;
+      final key = _memKey(t.id, bitrate);
+      if (_memFailed.contains(key)) continue;
+      want.add(key);
+      if (_memUrls.containsKey(key)) {
+        toMemory[i] = t;
+        memKeys[i] = key;
+      } else if (!_memJobs.containsKey(key)) {
+        final job = MemoryDownload((s as UriAudioSource).uri.toString());
+        _memJobs[key] = job;
+        job.url.then(
+          (u) {
+            if (_memJobs[key] != job) return releaseMemory(u);
+            _memJobs.remove(key);
+            _memUrls[key] = u;
+            _memSync();
+          },
+          onError: (_) {
+            if (_memJobs[key] == job) {
+              _memJobs.remove(key);
+              _memFailed.add(key);
+            }
+          },
+        );
+      }
+    }
+    // Téléchargements devenus inutiles (morceau passé, file remplacée).
+    for (final key in _memJobs.keys.where((k) => !want.contains(k)).toList()) {
+      _memJobs.remove(key)!.cancel();
+    }
+    // Copies devenues inutiles : les morceaux de la file qui les utilisent
+    // repassent en flux, puis la mémoire est libérée.
+    final drop = {
+      for (final e in _memUrls.entries)
+        if (!want.contains(e.key)) e.value: e.key,
+    };
+    for (final key in drop.values) {
+      _memUrls.remove(key);
+    }
+    final toStream = <int, JItem>{
+      for (var i = 0; i < seq.length; i++)
+        if (seq[i] case UriAudioSource(:final uri)
+            when drop.containsKey('$uri'))
+          i: ?_itemForSource(seq[i]),
+    };
+    await _replaceSources(
+      {...toStream, ...toMemory},
+      memory: {for (final i in toMemory.keys) i: _memUrls[memKeys[i]]!},
+      stream: toStream.keys.toSet(),
+    );
+    for (final u in drop.keys) {
+      releaseMemory(u);
+    }
+  }
+
+  /// Arrêt : tous les téléchargements et toutes les copies sont abandonnés.
+  void _memClear() {
+    for (final job in _memJobs.values) {
+      job.cancel();
+    }
+    _memJobs.clear();
+    for (final u in _memUrls.values) {
+      releaseMemory(u);
+    }
+    _memUrls.clear();
+    _memFailed.clear();
   }
 
   /// Remplace la file et lance la lecture.
@@ -383,6 +595,7 @@ class PlayerController extends ChangeNotifier {
     if (kbps == _cancelled) return;
     _queueKbps = kbps;
     _queueOnWifi = net == _Net.wifi;
+    _memFailed.clear();
     var list = items;
     var index = start;
     if (shuffle) {
@@ -932,6 +1145,7 @@ class PlayerController extends ChangeNotifier {
     _reportStop();
     await player.stop();
     await player.clearAudioSources();
+    _memClear();
     notifyListeners();
   }
 
@@ -1101,10 +1315,13 @@ class PlayerController extends ChangeNotifier {
         .setAudioSource(
           // Android : même version que le lecteur principal (fichier
           // téléchargé, ou flux dans la qualité en cours).
+          // Web : même adresse que le morceau dans la file (copie en
+          // mémoire si elle est prête).
           kIsWeb
-              ? AudioSource.uri(
-                  Uri.parse(c.streamUrl(tag.id, maxKbps: streamKbps)),
-                )
+              ? AudioSource.uri(switch (seq[idx]) {
+                  UriAudioSource(:final uri) => uri,
+                  _ => Uri.parse(c.streamUrl(tag.id, maxKbps: streamKbps)),
+                })
               : _sourceFor(item!),
           initialPosition: at,
         )
@@ -1189,6 +1406,9 @@ class PlayerController extends ChangeNotifier {
   }
 
   void _onTrackChanged() {
+    // Morceau remplacé par une autre version (voir _replaceSources) : ce
+    // n'est pas un changement de morceau.
+    if (_replacing) return;
     // Changement de morceau hors fondu (suivant, précédent, choix dans la
     // file) : la traîne préparée ne sert plus.
     if (_rampTimer == null) _cancelTail();
@@ -1218,6 +1438,7 @@ class PlayerController extends ChangeNotifier {
     _messages.close();
     _progressTimer?.cancel();
     _endCrossfade();
+    _memClear();
     volume.dispose();
     for (final s in _subs) {
       s.cancel();

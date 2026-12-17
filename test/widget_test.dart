@@ -4,6 +4,7 @@ import 'package:jellymusic/api/jellyfin_client.dart';
 import 'package:jellymusic/models.dart';
 import 'package:jellymusic/state/download_store.dart';
 import 'package:jellymusic/state/equalizer_store.dart';
+import 'package:jellymusic/state/local_music.dart';
 import 'package:jellymusic/state/player_controller.dart';
 import 'package:jellymusic/state/session.dart';
 import 'package:jellymusic/ui/offline_library.dart';
@@ -201,5 +202,43 @@ void main() {
     expect(curveAt(88, g), closeTo(4.5, 0.1));
     // Fréquence en millihertz (certains téléphones).
     expect(curveAt(62000, g), closeTo(5, 0.1)); // 62 Hz en millihertz
+  });
+
+  test('chansons du téléphone : adresse et albums à part', () {
+    expect(LocalMusic.isLocal('local:42'), isTrue);
+    expect(LocalMusic.isLocal('a11798ade2513df5'), isFalse);
+    expect(
+      LocalMusic.uriOf('local:42'),
+      'content://media/external/audio/media/42',
+    );
+    expect(LocalMusic.isLocalAlbum('localalbum:7'), isTrue);
+    const a = JItem(
+      id: 'local:1',
+      name: 'B',
+      type: 'Audio',
+      albumId: 'localalbum:7',
+      album: 'Album',
+      artists: ['Artiste'],
+      indexNumber: 2,
+      albumPrimaryImageTag: 'local',
+    );
+    const b = JItem(
+      id: 'local:2',
+      name: 'A',
+      type: 'Audio',
+      albumId: 'localalbum:7',
+      album: 'Album',
+      artists: ['Artiste'],
+      indexNumber: 1,
+      albumPrimaryImageTag: 'local',
+    );
+    final lib = OfflineLibrary.of([a, b]);
+    expect(lib.albums.single.id, 'localalbum:7');
+    expect(lib.coverOfAlbum('localalbum:7'), 'localalbum:7');
+    expect(lib.tracksOfAlbum('localalbum:7').map((t) => t.id), [
+      'local:2',
+      'local:1',
+    ]);
+    expect(lib.artists.single.name, 'Artiste');
   });
 }

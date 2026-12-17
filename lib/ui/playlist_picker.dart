@@ -3,7 +3,9 @@ import 'package:provider/provider.dart';
 
 import '../models.dart';
 import '../state/download_store.dart';
+import '../state/local_music.dart';
 import '../state/playlist_store.dart';
+import '../state/session.dart';
 import 'widgets.dart';
 
 String _countLabel(int n) => n == 1 ? '1 morceau' : '$n morceaux';
@@ -45,20 +47,27 @@ Future<String?> askPlaylistName(
   );
 }
 
-/// Nom d'une nouvelle playlist et son statut (privée ou publique).
-typedef NewPlaylist = ({String name, bool private});
+/// Nom d'une nouvelle playlist, son statut (privée ou publique) et son
+/// emplacement ([local] : sur ce téléphone seulement).
+typedef NewPlaylist = ({String name, bool private, bool local});
 
 /// Demande le nom d'une nouvelle playlist, avec la case « Privée » (cochée
-/// par défaut).
+/// par défaut). [allowLocal] : choix « Serveur » ou « Ce téléphone » ;
+/// [forceLocal] : seulement « Ce téléphone » (ex. chansons du téléphone,
+/// ou hors connexion).
 Future<NewPlaylist?> askNewPlaylist(
   BuildContext context, {
   String title = 'Nouvelle playlist',
   String action = 'Créer',
   String initial = '',
   bool private = true,
+  bool allowLocal = false,
+  bool forceLocal = false,
+  String? forceLocalReason,
 }) {
   final ctrl = TextEditingController(text: initial);
   var isPrivate = private;
+  var isLocal = forceLocal;
   return showDialog<NewPlaylist>(
     context: context,
     builder: (context) => StatefulBuilder(
@@ -66,7 +75,8 @@ Future<NewPlaylist?> askNewPlaylist(
         void submit() {
           final v = ctrl.text.trim();
           if (v.isNotEmpty) {
-            Navigator.of(context).pop((name: v, private: isPrivate));
+            Navigator.of(context)
+                .pop((name: v, private: isPrivate, local: isLocal));
           }
         }
 
@@ -84,21 +94,60 @@ Future<NewPlaylist?> askNewPlaylist(
                 ),
                 onSubmitted: (_) => submit(),
               ),
-              const SizedBox(height: 8),
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                value: isPrivate,
-                onChanged: (v) => setState(() => isPrivate = v ?? true),
-                title: const Text('Privée'),
-                subtitle: Text(
-                  isPrivate
-                      ? 'Visible seulement par votre compte.'
-                      : 'Visible par tous les comptes.',
+              if (allowLocal || forceLocal) ...[
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  child: SegmentedButton<bool>(
+                    showSelectedIcon: false,
+                    segments: [
+                      ButtonSegment(
+                        value: false,
+                        icon: const Icon(Icons.dns_outlined),
+                        label: const Text('Serveur'),
+                        enabled: !forceLocal,
+                      ),
+                      const ButtonSegment(
+                        value: true,
+                        icon: Icon(Icons.phone_android),
+                        label: Text('Ce téléphone'),
+                      ),
+                    ],
+                    selected: {isLocal},
+                    onSelectionChanged: (v) =>
+                        setState(() => isLocal = v.first),
+                  ),
                 ),
-                secondary: Icon(
-                  isPrivate ? Icons.person_outline : Icons.group_outlined,
+                const SizedBox(height: 8),
+                Text(
+                  isLocal
+                      ? (forceLocal && forceLocalReason != null
+                            ? forceLocalReason
+                            : 'Playlist locale : gardée sur ce téléphone '
+                                  'seulement. Elle peut contenir des chansons '
+                                  'du téléphone et du serveur.')
+                      : 'Playlist Jellyfin : sur le serveur, disponible '
+                            'partout.',
+                  style: Theme.of(context).textTheme.bodySmall,
                 ),
-              ),
+              ],
+              if (!isLocal) ...[
+                const SizedBox(height: 8),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: isPrivate,
+                  onChanged: (v) => setState(() => isPrivate = v ?? true),
+                  title: const Text('Privée'),
+                  subtitle: Text(
+                    isPrivate
+                        ? 'Visible seulement par votre compte.'
+                        : 'Visible par tous les comptes.',
+                  ),
+                  secondary: Icon(
+                    isPrivate ? Icons.person_outline : Icons.group_outlined,
+                  ),
+                ),
+              ],
             ],
           ),
           actions: [
@@ -159,22 +208,38 @@ Future<String?> createPlaylistFlow(
 }) async {
   final store = context.read<PlaylistStore>();
   final messenger = ScaffoldMessenger.of(context);
+  // Chansons du téléphone, ou hors connexion : playlist locale seulement.
+  final phone = tracks.any((t) => LocalMusic.isLocal(t.id));
+  final offline = context.read<Session>().offline;
+  final allowLocal = PlaylistStore.localSupported;
+  final forceLocal = allowLocal && (phone || offline);
   var initial = '';
   var private = true;
+  var local = forceLocal;
   String name;
   while (true) {
     final asked = await askNewPlaylist(
       context,
       initial: initial,
       private: private,
+      allowLocal: allowLocal,
+      forceLocal: forceLocal,
+      forceLocalReason: phone
+          ? 'Les chansons du téléphone ne peuvent aller que dans une '
+                'playlist locale, gardée sur ce téléphone.'
+          : 'Hors connexion : seule une playlist locale (gardée sur ce '
+                'téléphone) peut être créée.',
     );
     if (asked == null || !context.mounted) return null;
     name = asked.name;
     private = asked.private;
+    local = asked.local;
 
     final JItem? existing;
     try {
-      existing = await findPlaylistByName(store, name);
+      existing = local
+          ? store.localByName(name)
+          : await findPlaylistByName(store, name);
     } catch (e) {
       messenger.showSnackBar(SnackBar(content: Text('$e')));
       return null;
@@ -188,7 +253,7 @@ Future<String?> createPlaylistFlow(
         content: Text(
           '${describeExisting(existing)}\n\n'
           'Créer une nouvelle playlist donnerait deux playlists portant le '
-          'même nom sur votre serveur.',
+          'même nom ${local ? 'sur ce téléphone' : 'sur votre serveur'}.',
         ),
         actionsOverflowDirection: VerticalDirection.down,
         actionsOverflowButtonSpacing: 4,
@@ -241,7 +306,9 @@ Future<String?> createPlaylistFlow(
   }
 
   try {
-    final id = await store.create(name, tracks: tracks, private: private);
+    final id = local
+        ? await store.createLocal(name, tracks: tracks)
+        : await store.create(name, tracks: tracks, private: private);
     messenger.showSnackBar(
       SnackBar(
         content: Text(
@@ -268,14 +335,18 @@ Future<void> showAddToPlaylist(
   assert(tracks != null || loadTracks != null);
   final store = context.read<PlaylistStore>();
   final messenger = ScaffoldMessenger.of(context);
-  store.ensureLoaded();
+  final offline = context.read<Session>().offline;
+  if (!offline) store.ensureLoaded();
+  // Chansons du téléphone, ou hors connexion : playlists locales seulement.
+  final localOnly =
+      offline || (tracks ?? const []).any((t) => LocalMusic.isLocal(t.id));
 
   final choice = await showModalBottomSheet<_Choice>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
     showDragHandle: true,
-    builder: (_) => const _PickerSheet(),
+    builder: (_) => _PickerSheet(localOnly: localOnly),
   );
   if (choice == null || !context.mounted) return;
 
@@ -317,13 +388,18 @@ class PlaylistBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final (icon, tip) = playlist.isLocked
+    final (icon, tip) = PlaylistStore.isLocalPlaylist(playlist.id)
+        ? (Icons.phone_android, 'Playlist locale : sur ce téléphone seulement')
+        : playlist.isLocked
         ? (Icons.lock_outline, 'Playlist Spotify verrouillée')
         : playlist.isPrivate
         ? (Icons.person_outline, 'Privée : visible seulement par vous')
         : (null, '');
     final offline = context.select<DownloadStore, OfflineState>(
-      (d) => d.offlineStateOf(playlist.musicIds),
+      // Chansons du téléphone : pas concernées par les téléchargements.
+      (d) => d.offlineStateOf(
+        playlist.musicIds?.where((id) => !LocalMusic.isLocal(id)).toList(),
+      ),
     );
     final (dlIcon, dlTip, dlColor) = switch (offline) {
       OfflineState.none => (null, '', null),
@@ -364,12 +440,19 @@ class _Choice {
 }
 
 class _PickerSheet extends StatelessWidget {
-  const _PickerSheet();
+  /// Seulement les playlists locales (chansons du téléphone, ou hors
+  /// connexion).
+  final bool localOnly;
+  const _PickerSheet({required this.localOnly});
 
   @override
   Widget build(BuildContext context) {
     final store = context.watch<PlaylistStore>();
-    final playlists = store.pickable ?? const <JItem>[];
+    final local = store.local;
+    final server = localOnly
+        ? const <JItem>[]
+        : store.pickable ?? const <JItem>[];
+    final playlists = [...local, ...server];
     return DraggableScrollableSheet(
       expand: false,
       initialChildSize: 0.6,
@@ -392,13 +475,28 @@ class _PickerSheet extends StatelessWidget {
             title: const Text('Nouvelle playlist…'),
             onTap: () => Navigator.of(context).pop(const _Choice(null)),
           ),
+          if (localOnly && PlaylistStore.localSupported)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+              child: Text(
+                context.read<Session>().offline
+                    ? 'Hors connexion : seules les playlists locales (sur ce '
+                          'téléphone) sont proposées.'
+                    : 'Les chansons du téléphone ne peuvent aller que dans '
+                          'une playlist locale (sur ce téléphone).',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
           const Divider(),
-          if (store.loading && store.playlists == null)
+          if (!localOnly && store.loading && store.playlists == null)
             const Padding(
               padding: EdgeInsets.all(24),
               child: Center(child: CircularProgressIndicator()),
             )
-          else if (store.error != null && store.playlists == null)
+          else if (!localOnly &&
+              store.error != null &&
+              store.playlists == null &&
+              local.isEmpty)
             ErrorRetry(error: store.error!, onRetry: store.refresh)
           else if (playlists.isEmpty)
             const Padding(

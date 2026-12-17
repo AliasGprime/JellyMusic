@@ -5,9 +5,11 @@ import 'package:just_audio/just_audio.dart';
 import 'package:provider/provider.dart';
 
 import '../models.dart';
+import '../state/local_music.dart';
 import '../state/player_controller.dart';
 import 'album_screen.dart';
 import 'layout.dart';
+import 'local_library.dart';
 import 'playlist_picker.dart';
 import 'widgets.dart';
 
@@ -40,6 +42,7 @@ class PlayerScreen extends StatelessWidget {
     }
 
     void openAlbum() {
+      if (LocalMusic.isLocal(t.id)) return openLocalAlbum(context, t);
       if (t.albumId == null) return;
       Navigator.of(context).push(
         MaterialPageRoute(
@@ -92,14 +95,19 @@ class PlayerScreen extends StatelessWidget {
               ? MaterialTapTargetSize.shrinkWrap
               : null,
           avatar: Icon(
-            pc.currentIsLocal
+            pc.currentIsPhone
+                ? Icons.phone_android
+                : pc.currentIsLocal
                 ? Icons.download_done
                 : Icons.high_quality_outlined,
             size: 18,
           ),
           label: Text(pc.currentSourceLabel),
-          tooltip: 'Changer la qualité de ce morceau',
-          onPressed: () => showSourceSheet(context),
+          tooltip: pc.currentIsPhone
+              ? null
+              : 'Changer la qualité de ce morceau',
+          // Chanson du téléphone : une seule version.
+          onPressed: pc.currentIsPhone ? null : () => showSourceSheet(context),
         ),
       ),
       if (pc.lastError != null)

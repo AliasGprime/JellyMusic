@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../state/download_store.dart';
+import '../state/local_music.dart';
 import '../state/player_controller.dart';
 import '../state/playlist_store.dart';
 import '../state/session.dart';
@@ -10,6 +11,7 @@ import 'artist_screen.dart';
 import 'downloads.dart';
 import 'layout.dart';
 import 'library_tabs.dart';
+import 'local_library.dart';
 import 'mini_player.dart';
 import 'offline_library.dart';
 import 'player_bar.dart';
@@ -196,8 +198,13 @@ class _HomeScreenState extends State<HomeScreen> {
     final client = context.read<Session>().client!;
     return <Widget>[
       SegmentedPages(
-        labels: const ['Artistes', 'Albums'],
-        icons: const [Icons.person, Icons.album],
+        // Android : 3e choix « Local », les chansons du téléphone.
+        labels: ['Artistes', 'Albums', if (LocalMusic.supported) 'Local'],
+        icons: [
+          Icons.person,
+          Icons.album,
+          if (LocalMusic.supported) Icons.phone_android,
+        ],
         children: [
           PagedItems(
             alphabet: true,
@@ -227,6 +234,7 @@ class _HomeScreenState extends State<HomeScreen> {
             emptyText: 'Aucun album.',
             itemBuilder: (context, items, i) => AlbumCard(album: items[i]),
           ),
+          if (LocalMusic.supported) const LocalPage(),
         ],
       ),
       const GenresPage(),
@@ -280,7 +288,9 @@ class _HomeScreenState extends State<HomeScreen> {
         index: _tab,
         children: pages,
       ),
-      floatingActionButton: _tab == 3 && !offline
+      // Hors connexion (Android) : playlist locale seulement.
+      floatingActionButton:
+          _tab == 3 && (!offline || PlaylistStore.localSupported)
           ? const NewPlaylistButton()
           : null,
       bottomNavigationBar: Column(
@@ -464,7 +474,10 @@ class _HomeScreenState extends State<HomeScreen> {
                               builder: (_) => Scaffold(
                                 appBar: AppBar(title: Text(_titles[i])),
                                 body: pages[i],
-                                floatingActionButton: i == 3 && !offline
+                                floatingActionButton:
+                                    i == 3 &&
+                                        (!offline ||
+                                            PlaylistStore.localSupported)
                                     ? const NewPlaylistButton()
                                     : null,
                               ),

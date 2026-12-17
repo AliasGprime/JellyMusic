@@ -53,9 +53,7 @@ class _PlaylistsTabState extends State<PlaylistsTab> {
               FilledButton.icon(
                 onPressed: () async {
                   final id = await createPlaylistFlow(context);
-                  final p = store.playlists
-                      ?.where((p) => p.id == id)
-                      .firstOrNull;
+                  final p = id == null ? null : store.byId(id);
                   if (p != null) _open(p);
                 },
                 icon: const Icon(Icons.add),
@@ -103,7 +101,7 @@ class NewPlaylistButton extends StatelessWidget {
         final store = context.read<PlaylistStore>();
         final nav = Navigator.of(context);
         final id = await createPlaylistFlow(context);
-        final p = store.playlists?.where((p) => p.id == id).firstOrNull;
+        final p = id == null ? null : store.byId(id);
         if (p != null) {
           nav.push(
             MaterialPageRoute(builder: (_) => PlaylistScreen(playlist: p)),

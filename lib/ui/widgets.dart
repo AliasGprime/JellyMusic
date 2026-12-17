@@ -6,11 +6,13 @@ import 'package:provider/provider.dart';
 
 import '../models.dart';
 import '../state/download_store.dart';
+import '../state/local_music.dart';
 import '../state/player_controller.dart';
 import '../state/session.dart';
 import 'album_screen.dart';
 import 'downloads.dart';
 import 'layout.dart';
+import 'local_library.dart';
 import 'offline_library.dart';
 import 'playlist_picker.dart';
 
@@ -33,8 +35,6 @@ class CoverImage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final client = context.read<Session>().client;
-    final url = client?.imageUrl(itemId, maxWidth: maxWidth);
     final scheme = Theme.of(context).colorScheme;
     final placeholder = Container(
       width: size,
@@ -42,6 +42,20 @@ class CoverImage extends StatelessWidget {
       color: scheme.surfaceContainerHighest,
       child: Icon(fallback, size: size * 0.5, color: scheme.onSurfaceVariant),
     );
+    // Album du téléphone : pochette intégrée aux fichiers.
+    if (LocalMusic.isLocalAlbum(itemId)) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(radius),
+        child: _LocalCover(
+          key: ValueKey(itemId),
+          albumKey: itemId!,
+          size: size,
+          placeholder: placeholder,
+        ),
+      );
+    }
+    final client = context.read<Session>().client;
+    final url = client?.imageUrl(itemId, maxWidth: maxWidth);
     // Pochette enregistrée avec un téléchargement : affichée même hors
     // connexion.
     final local = context.select<DownloadStore, String?>(
@@ -77,6 +91,48 @@ class CoverImage extends StatelessWidget {
   }
 }
 
+/// Pochette d'un album du téléphone, extraite au premier affichage.
+class _LocalCover extends StatefulWidget {
+  final String albumKey;
+  final double size;
+  final Widget placeholder;
+  const _LocalCover({
+    super.key,
+    required this.albumKey,
+    required this.size,
+    required this.placeholder,
+  });
+
+  @override
+  State<_LocalCover> createState() => _LocalCoverState();
+}
+
+class _LocalCoverState extends State<_LocalCover> {
+  late final Future<String?> _path = LocalMusic.instance.loadCover(
+    widget.albumKey,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<String?>(
+      future: _path,
+      initialData: LocalMusic.instance.coverFor(widget.albumKey),
+      builder: (context, snap) {
+        final path = snap.data;
+        if (path == null) return widget.placeholder;
+        return Image.file(
+          File(path),
+          width: widget.size,
+          height: widget.size,
+          fit: BoxFit.cover,
+          cacheWidth: widget.size <= 64 ? 128 : null,
+          errorBuilder: (_, __, ___) => widget.placeholder,
+        );
+      },
+    );
+  }
+}
+
 /// Ligne d'un morceau, avec un menu « Lire ensuite / Ajouter à la file ».
 class TrackTile extends StatelessWidget {
   final List<JItem> tracks;
@@ -91,8 +147,12 @@ class TrackTile extends StatelessWidget {
     this.showCover = true,
     this.showNumber = false,
     this.onRemove,
+    this.onRemoveOffline = false,
     this.dragHandle,
   });
+
+  /// [onRemove] possible même hors connexion (playlist locale).
+  final bool onRemoveOffline;
 
   /// Dans une playlist : action « Retirer de la playlist ».
   final VoidCallback? onRemove;
@@ -166,7 +226,11 @@ class TrackTile extends StatelessWidget {
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          TrackMenu(track: t, onRemove: onRemove),
+          TrackMenu(
+            track: t,
+            onRemove: onRemove,
+            onRemoveOffline: onRemoveOffline,
+          ),
           ?dragHandle,
         ],
       ),
@@ -240,12 +304,23 @@ class _DownloadStatus extends StatelessWidget {
 class TrackMenu extends StatelessWidget {
   final JItem track;
   final VoidCallback? onRemove;
-  const TrackMenu({super.key, required this.track, this.onRemove});
+  const TrackMenu({
+    super.key,
+    required this.track,
+    this.onRemove,
+    this.onRemoveOffline = false,
+  });
+
+  /// [onRemove] possible même hors connexion (playlist locale).
+  final bool onRemoveOffline;
 
   @override
   Widget build(BuildContext context) {
     final player = context.read<PlayerController>();
     final offline = context.read<Session>().offline;
+    // Chanson du téléphone : pas de téléchargement, seulement les playlists
+    // locales (possibles même hors connexion).
+    final phone = LocalMusic.isLocal(track.id);
     return PopupMenuButton<String>(
       icon: const Icon(Icons.more_vert),
       onSelected: (v) {
@@ -286,7 +361,9 @@ class TrackMenu extends StatelessWidget {
               const SnackBar(content: Text('Téléchargement supprimé')),
             );
           case 'album':
-            if (offline) {
+            if (phone) {
+              openLocalAlbum(context, track);
+            } else if (offline) {
               openOfflineAlbum(context, track);
             } else if (track.albumId != null) {
               Navigator.of(context).push(
@@ -303,17 +380,17 @@ class TrackMenu extends StatelessWidget {
       itemBuilder: (_) => [
         const PopupMenuItem(value: 'next', child: Text('Lire ensuite')),
         const PopupMenuItem(value: 'queue', child: Text('Ajouter à la file')),
-        if (!offline)
+        if (!offline || phone || LocalMusic.supported)
           const PopupMenuItem(
             value: 'playlist',
             child: Text('Ajouter à une playlist…'),
           ),
-        if (onRemove != null && !offline)
+        if (onRemove != null && (!offline || onRemoveOffline))
           const PopupMenuItem(
             value: 'remove',
             child: Text('Retirer de la playlist'),
           ),
-        if (context.read<DownloadStore>().supported)
+        if (context.read<DownloadStore>().supported && !phone)
           ?(context.read<DownloadStore>().isQueued(track.id) ||
                   context.read<DownloadStore>().progressOf(track.id) != null)
               ? const PopupMenuItem(
@@ -331,7 +408,7 @@ class TrackMenu extends StatelessWidget {
                   value: 'download',
                   child: Text('Télécharger…'),
                 ),
-        if (track.albumId != null || offline)
+        if (track.albumId != null || offline || phone)
           const PopupMenuItem(value: 'album', child: Text('Voir l\'album')),
       ],
     );

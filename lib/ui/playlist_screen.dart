@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../models.dart';
 import '../state/download_store.dart';
+import '../state/local_music.dart';
 import '../state/playlist_store.dart';
 import '../state/session.dart';
 import 'downloads.dart';
@@ -35,6 +36,9 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
   /// déplacé, renommé ni supprimé).
   bool get _locked => _pl.isLocked;
 
+  /// Playlist locale : gardée sur ce téléphone seulement.
+  bool get _isLocal => PlaylistStore.isLocalPlaylist(_id);
+
   @override
   void initState() {
     super.initState();
@@ -55,13 +59,13 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
       _seenRevision = _store.revision;
       if (_store.lastChangedId == _id) _load();
     }
-    final p = _store.playlists?.where((p) => p.id == _id).firstOrNull;
+    final p = _store.byId(_id);
     if (p != null && p.name != _pl.name && mounted) setState(() => _pl = p);
   }
 
   Future<void> _load() async {
     try {
-      final t = await context.read<Session>().client!.playlistTracks(_id);
+      final t = await _store.tracksOf(_id);
       if (mounted)
         setState(() {
           _tracks = t;
@@ -101,11 +105,10 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
 
   /// Remet le morceau retiré à sa place d'origine.
   Future<void> _undo(JItem t, int index) async {
-    final client = context.read<Session>().client!;
     try {
       await _store.add(_id, [t]);
       _seenRevision = _store.revision;
-      final fresh = await client.playlistTracks(_id);
+      final fresh = await _store.tracksOf(_id);
       final added = fresh.lastIndexWhere((x) => x.id == t.id);
       if (added >= 0 && added != index) {
         await _store.move(_id, fresh[added], index);
@@ -147,7 +150,9 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
       name = asked;
       final JItem? existing;
       try {
-        existing = await findPlaylistByName(_store, name, excludeId: _id);
+        existing = _isLocal
+            ? _store.localByName(name, excludeId: _id)
+            : await findPlaylistByName(_store, name, excludeId: _id);
       } catch (e) {
         _snack('$e');
         return;
@@ -159,8 +164,8 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
           title: Text('« ${existing!.name} » existe déjà'),
           content: Text(
             '${describeExisting(existing)}\n\n'
-            'Renommer donnerait deux playlists portant le même nom sur votre '
-            'serveur.',
+            'Renommer donnerait deux playlists portant le même nom '
+            '${_isLocal ? 'sur ce téléphone' : 'sur votre serveur'}.',
           ),
           actions: [
             TextButton(
@@ -192,8 +197,13 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
       builder: (context) => AlertDialog(
         title: const Text('Supprimer la playlist ?'),
         content: Text(
-          '« $_name » sera supprimée du serveur. Les morceaux eux-mêmes '
-          'restent dans votre bibliothèque. Cette action est définitive.',
+          _isLocal
+              ? '« $_name » sera supprimée de ce téléphone. Les chansons '
+                    'elles-mêmes restent sur le téléphone et sur le serveur. '
+                    'Cette action est définitive.'
+              : '« $_name » sera supprimée du serveur. Les morceaux eux-mêmes '
+                    'restent dans votre bibliothèque. Cette action est '
+                    'définitive.',
         ),
         actions: [
           TextButton(
@@ -225,6 +235,14 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
 
   void _addSongs() {
     if (_locked) return;
+    // Hors connexion : pas de recherche sur le serveur.
+    if (context.read<Session>().offline) {
+      _snack(
+        'Hors connexion : ajoutez des chansons depuis l\'onglet Local ou vos '
+        'téléchargements (menu ⋮ d\'une chanson).',
+      );
+      return;
+    }
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => SearchScreen(target: _pl, targetName: _name),
@@ -234,9 +252,16 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
 
   /// Télécharge toute la playlist pour l'écoute sans connexion.
   void _download() {
-    final tracks = _tracks;
+    // Playlist locale : seulement ses morceaux du serveur (les chansons du
+    // téléphone y sont déjà).
+    final tracks = _tracks?.where((t) => !LocalMusic.isLocal(t.id)).toList();
     if (tracks == null || tracks.isEmpty) return;
-    showDownloadDialog(context, tracks: tracks, playlist: _pl);
+    showDownloadDialog(
+      context,
+      tracks: tracks,
+      playlist: _isLocal ? null : _pl,
+      title: _isLocal ? 'Télécharger « $_name »' : null,
+    );
   }
 
   /// Rend la playlist privée (seulement ce compte) ou publique (tous).
@@ -329,7 +354,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
     _snack('Clonage en cours…');
     try {
       final id = await _store.clone(_pl, asked.name, private: asked.private);
-      final copy = _store.playlists?.where((p) => p.id == id).firstOrNull;
+      final copy = _store.byId(id);
       _snack('Playlist « ${asked.name} » créée');
       if (copy != null && mounted) {
         nav.push(
@@ -461,6 +486,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                       tracks: tracks,
                       index: i,
                       onRemove: () => _remove(i),
+                      onRemoveOffline: _isLocal,
                       dragHandle: ReorderableDragStartListener(
                         index: i,
                         child: const Padding(
@@ -488,6 +514,11 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
               ),
             )
           else ...[
+            if (_isLocal)
+              const Tooltip(
+                message: 'Playlist locale : sur ce téléphone seulement',
+                child: Icon(Icons.phone_android),
+              ),
             if (_pl.isPrivate)
               const Tooltip(
                 message: 'Privée : visible seulement par vous',
@@ -512,32 +543,34 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
             itemBuilder: (_) => [
               if (!_locked) ...[
                 const PopupMenuItem(value: 'rename', child: Text('Renommer')),
-                _pl.isPrivate
-                    ? const PopupMenuItem(
-                        value: 'public',
-                        child: ListTile(
-                          leading: Icon(Icons.group_outlined),
-                          title: Text('Rendre publique'),
-                          contentPadding: EdgeInsets.zero,
+                if (!_isLocal)
+                  _pl.isPrivate
+                      ? const PopupMenuItem(
+                          value: 'public',
+                          child: ListTile(
+                            leading: Icon(Icons.group_outlined),
+                            title: Text('Rendre publique'),
+                            contentPadding: EdgeInsets.zero,
+                          ),
+                        )
+                      : const PopupMenuItem(
+                          value: 'private',
+                          child: ListTile(
+                            leading: Icon(Icons.person_outline),
+                            title: Text('Rendre privée'),
+                            contentPadding: EdgeInsets.zero,
+                          ),
                         ),
-                      )
-                    : const PopupMenuItem(
-                        value: 'private',
-                        child: ListTile(
-                          leading: Icon(Icons.person_outline),
-                          title: Text('Rendre privée'),
-                          contentPadding: EdgeInsets.zero,
-                        ),
-                      ),
               ],
-              const PopupMenuItem(
-                value: 'clone',
-                child: ListTile(
-                  leading: Icon(Icons.copy_all_outlined),
-                  title: Text('Cloner'),
-                  contentPadding: EdgeInsets.zero,
+              if (!_isLocal)
+                const PopupMenuItem(
+                  value: 'clone',
+                  child: ListTile(
+                    leading: Icon(Icons.copy_all_outlined),
+                    title: Text('Cloner'),
+                    contentPadding: EdgeInsets.zero,
+                  ),
                 ),
-              ),
               if (context.read<DownloadStore>().busy)
                 const PopupMenuItem(
                   value: 'stopdl',

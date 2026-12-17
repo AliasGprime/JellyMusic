@@ -3,20 +3,28 @@ import 'package:provider/provider.dart';
 
 import '../models.dart';
 import '../state/download_store.dart';
+import '../state/local_music.dart';
 import '../state/playlist_store.dart';
 import 'library_tabs.dart';
+import 'local_library.dart';
 import 'mini_player.dart';
+import 'playlist_picker.dart';
+import 'playlist_screen.dart';
 import 'widgets.dart';
 
 /// Bibliothèque hors connexion : artistes, albums, morceaux et playlists
 /// calculés à partir des seuls morceaux téléchargés.
 class OfflineLibrary {
-  final DownloadStore downloads;
+  /// null : bibliothèque des chansons du téléphone (onglet Local).
+  final DownloadStore? downloads;
 
-  /// Morceaux téléchargés, par ordre alphabétique.
+  /// Morceaux téléchargés (ou chansons du téléphone), par ordre alphabétique.
   final List<JItem> tracks;
 
-  OfflineLibrary(this.downloads) : tracks = downloads.allTracks;
+  OfflineLibrary(DownloadStore this.downloads) : tracks = downloads.allTracks;
+
+  /// Chansons du téléphone (onglet Local) : mêmes artistes, albums, genres.
+  OfflineLibrary.of(this.tracks) : downloads = null;
 
   static String albumKey(JItem t) => t.albumId ?? 'album:${t.album ?? ''}';
 
@@ -111,8 +119,13 @@ class OfflineLibrary {
 
   /// Pochette d'un album : celle d'un de ses morceaux téléchargés.
   String? coverOfAlbum(String key) {
+    final d = downloads;
+    if (d == null) {
+      // Téléphone : pochette extraite à l'affichage.
+      return tracks.where((t) => albumKey(t) == key).firstOrNull?.imageItemId;
+    }
     for (final t in tracks) {
-      if (albumKey(t) == key && downloads.coverFor(t.imageItemId) != null) {
+      if (albumKey(t) == key && d.coverFor(t.imageItemId) != null) {
         return t.imageItemId;
       }
     }
@@ -127,16 +140,16 @@ class OfflineLibrary {
     for (final p in store.mine ?? const <JItem>[]) {
       final t = [
         for (final id in p.musicIds ?? const <String>[])
-          if (downloads.entries[id] != null) downloads.entries[id]!.track,
+          if (downloads!.entries[id] != null) downloads!.entries[id]!.track,
       ];
       if (t.isEmpty) continue;
       seen.add(p.id);
       out.add((p.displayName, t));
     }
     // Playlists téléchargées absentes de la copie de la liste du serveur.
-    for (final p in downloads.playlists.values) {
+    for (final p in downloads!.playlists.values) {
       if (seen.contains(p.id)) continue;
-      final t = downloads.tracksOf(p);
+      final t = downloads!.tracksOf(p);
       if (t.isNotEmpty) out.add((p.name, t));
     }
     out.sort((a, b) => a.$1.toLowerCase().compareTo(b.$1.toLowerCase()));
@@ -174,17 +187,31 @@ class OfflineTracksScreen extends StatelessWidget {
   final String title;
   final List<JItem> tracks;
   final bool album;
+
+  /// Bouton « Ajouter à une playlist » (chansons du téléphone).
+  final bool addToPlaylist;
   const OfflineTracksScreen({
     super.key,
     required this.title,
     required this.tracks,
     this.album = false,
+    this.addToPlaylist = false,
   });
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(title)),
+      appBar: AppBar(
+        title: Text(title),
+        actions: [
+          if (addToPlaylist)
+            IconButton(
+              tooltip: 'Ajouter à une playlist',
+              icon: const Icon(Icons.playlist_add),
+              onPressed: () => showAddToPlaylist(context, tracks: tracks),
+            ),
+        ],
+      ),
       bottomNavigationBar: const MiniPlayer(),
       body: ListView(
         children: [
@@ -223,8 +250,12 @@ List<Widget> offlinePages(DownloadStore d) {
   final lib = OfflineLibrary(d);
   return [
     SegmentedPages(
-      labels: const ['Artistes', 'Albums'],
-      icons: const [Icons.person, Icons.album],
+      labels: ['Artistes', 'Albums', if (LocalMusic.supported) 'Local'],
+      icons: [
+        Icons.person,
+        Icons.album,
+        if (LocalMusic.supported) Icons.phone_android,
+      ],
       children: [
         PagedItems(
           alphabet: true,
@@ -274,6 +305,7 @@ List<Widget> offlinePages(DownloadStore d) {
             );
           },
         ),
+        if (LocalMusic.supported) const LocalPage(),
       ],
     ),
     PagedItems(
@@ -337,28 +369,48 @@ class _OfflinePlaylistsState extends State<_OfflinePlaylists> {
     final store = context.watch<PlaylistStore>();
     final lib = OfflineLibrary(context.watch<DownloadStore>());
     final list = lib.playlists(store);
-    if (list.isEmpty) {
+    // Playlists locales : sur le téléphone, ouvertes normalement.
+    final local = store.local;
+    if (list.isEmpty && local.isEmpty) {
       return const Center(
         child: Padding(
           padding: EdgeInsets.all(24),
           child: Text(
-            'Aucune playlist avec des morceaux téléchargés.',
+            'Aucune playlist avec des morceaux téléchargés, ni playlist '
+            'locale.',
             textAlign: TextAlign.center,
           ),
         ),
       );
     }
     return ListView.builder(
-      itemCount: list.length,
+      padding: const EdgeInsets.only(bottom: 88), // place pour le bouton +
+      itemCount: local.length + list.length,
       itemBuilder: (context, i) {
-        final (name, tracks) = list[i];
+        if (i < local.length) {
+          final p = local[i];
+          final n = p.musicCount ?? 0;
+          return ListTile(
+            leading: CoverImage(
+              itemId: p.imageItemId,
+              fallback: Icons.queue_music,
+            ),
+            title: Text(p.displayName),
+            subtitle: Text(n == 1 ? '1 morceau' : '$n morceaux'),
+            trailing: PlaylistBadge(playlist: p),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => PlaylistScreen(playlist: p)),
+            ),
+          );
+        }
+        final (name, tracks) = list[i - local.length];
         final n = tracks.length;
         return ListTile(
           // Pochette d'un des morceaux téléchargés.
           leading: CoverImage(
             itemId: tracks
                 .map((t) => t.imageItemId)
-                .where((id) => lib.downloads.coverFor(id) != null)
+                .where((id) => lib.downloads!.coverFor(id) != null)
                 .firstOrNull,
             fallback: Icons.queue_music,
           ),

@@ -15,6 +15,7 @@ import '../audio/memory_audio.dart';
 import '../models.dart';
 import 'app_exit.dart';
 import 'download_store.dart';
+import 'local_music.dart';
 import 'session.dart';
 
 /// Lecteur audio : file d'attente, contrôles et rapports d'écoute à Jellyfin.
@@ -124,7 +125,9 @@ class PlayerController extends ChangeNotifier {
     _subs.add(
       player.playingStream.listen((playing) {
         final id = _reportedId;
-        if (id != null) _reporter?.reportProgress(id, _lastPosition, !playing);
+        if (id != null && !LocalMusic.isLocal(id)) {
+          _reporter?.reportProgress(id, _lastPosition, !playing);
+        }
       }),
     );
     _subs.add(
@@ -146,7 +149,7 @@ class PlayerController extends ChangeNotifier {
     }
     _progressTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       final id = _reportedId;
-      if (id != null && player.playing) {
+      if (id != null && player.playing && !LocalMusic.isLocal(id)) {
         _reporter?.reportProgress(id, _lastPosition, false);
       }
     });
@@ -195,6 +198,27 @@ class PlayerController extends ChangeNotifier {
   AudioSource _sourceFor(JItem t, {String? memory, bool stream = false}) {
     final c = _client!;
     _items[t.id] = t;
+    // Chanson du téléphone (onglet Local) : lue directement par Android.
+    if (LocalMusic.isLocal(t.id)) {
+      final lm = LocalMusic.instance;
+      final cover = lm.coverFor(t.imageItemId);
+      if (cover == null && t.imageItemId != null) {
+        lm.loadCover(t.imageItemId!); // pour la prochaine fois
+      }
+      return ProgressiveAudioSource(
+        Uri.parse(LocalMusic.uriOf(t.id)),
+        tag: MediaItem(
+          id: t.id,
+          title: t.name,
+          artist: t.artistLine,
+          album: t.album,
+          duration: t.duration,
+          artUri: cover == null ? null : Uri.file(cover),
+        ),
+        duration: t.duration,
+        options: _seekableLocal,
+      );
+    }
     // Morceau téléchargé : lu depuis le téléphone (marche hors connexion et
     // n'utilise pas de données), avec sa pochette enregistrée.
     final forced = _streamOverride.containsKey(t.id);
@@ -283,8 +307,10 @@ class PlayerController extends ChangeNotifier {
     _wasOffline = off;
   }
 
+  /// Lu sans Internet : fichier téléchargé ou chanson du téléphone.
   static bool _isLocal(IndexedAudioSource s) =>
-      s is UriAudioSource && s.uri.scheme == 'file';
+      s is UriAudioSource &&
+      (s.uri.scheme == 'file' || s.uri.scheme == 'content');
 
   bool _skipping = false;
 
@@ -574,7 +600,7 @@ class PlayerController extends ChangeNotifier {
     final d = downloads;
     if (!kIsWeb && d != null && (session.offline || net == _Net.none)) {
       final chosen = shuffle ? null : items[start.clamp(0, items.length - 1)];
-      final avail = items.where((t) => d.isDownloaded(t.id)).toList();
+      final avail = items.where(_onPhone).toList();
       if (avail.isEmpty || (chosen != null && !avail.contains(chosen))) {
         _messages.add(
           avail.isEmpty && items.length > 1
@@ -629,11 +655,14 @@ class PlayerController extends ChangeNotifier {
 
   QueueShuffleOrder? _order;
 
+  /// Vrai si [t] se lit sans Internet : chanson du téléphone (onglet Local)
+  /// ou morceau téléchargé.
+  bool _onPhone(JItem t) =>
+      LocalMusic.isLocal(t.id) || (downloads?.isDownloaded(t.id) ?? false);
+
   /// Hors connexion : faux (avec un message) si [t] n'est pas téléchargé.
   bool _canQueue(JItem t) {
-    if (!session.offline || (downloads?.isDownloaded(t.id) ?? false)) {
-      return true;
-    }
+    if (!session.offline || _onPhone(t)) return true;
     _messages.add("Hors connexion : ce morceau n'est pas téléchargé.");
     return false;
   }
@@ -700,6 +729,7 @@ class PlayerController extends ChangeNotifier {
   String get currentSourceLabel {
     final t = current;
     if (t == null) return '';
+    if (LocalMusic.isLocal(t.id)) return 'Sur le téléphone';
     if (_streamOverride.containsKey(t.id)) {
       return qualityName(_streamOverride[t.id]);
     }
@@ -711,6 +741,10 @@ class PlayerController extends ChangeNotifier {
   }
 
   /// Vrai si le morceau en cours est lu depuis son téléchargement.
+  /// Vrai si le morceau en cours est une chanson du téléphone (onglet
+  /// Local).
+  bool get currentIsPhone => LocalMusic.isLocal(current?.id);
+
   bool get currentIsLocal {
     final t = current;
     return t != null && _playsDownload(t);
@@ -957,7 +991,7 @@ class PlayerController extends ChangeNotifier {
     if (kbps != null || kIsWeb) return kbps;
     final streamed = ignoreDownloads
         ? tracks.length
-        : tracks.where((t) => !(downloads?.isDownloaded(t.id) ?? false)).length;
+        : tracks.where((t) => !_onPhone(t)).length;
     if (streamed == 0 || !await onMobileData()) return kbps;
     final ask = confirmOriginalOnMobile;
     if (ask == null) return kbps;
@@ -1422,13 +1456,15 @@ class PlayerController extends ChangeNotifier {
     _reportStop();
     if (now != null) {
       _reportedId = now;
-      _reporter?.reportPlaying(now);
+      if (!LocalMusic.isLocal(now)) _reporter?.reportPlaying(now);
     }
   }
 
   void _reportStop() {
     final prev = _reportedId;
-    if (prev != null) _reporter?.reportStopped(prev, _lastPosition);
+    if (prev != null && !LocalMusic.isLocal(prev)) {
+      _reporter?.reportStopped(prev, _lastPosition);
+    }
     _reportedId = null;
   }
 

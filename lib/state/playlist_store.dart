@@ -4,13 +4,16 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models.dart';
+import 'local_music.dart';
 import 'session.dart';
 
 /// Liste des playlists partagée par tous les écrans, gardée à jour après
 /// chaque création, ajout, retrait, renommage ou suppression.
 class PlaylistStore extends ChangeNotifier {
   final Session session;
-  PlaylistStore(this.session);
+  PlaylistStore(this.session) {
+    _loadLocal();
+  }
 
   /// Toutes les playlists connues (y compris celles sans musique).
   List<JItem>? playlists;
@@ -24,10 +27,13 @@ class PlaylistStore extends ChangeNotifier {
   /// Toutes les playlists que ce compte voit (y compris vides ou vidéos).
   List<JItem>? get mine => _mine?.toList();
 
-  /// Playlists affichées : seulement celles qui contiennent au moins un
-  /// morceau de musique.
-  List<JItem>? get visible =>
-      _mine?.where((p) => (p.musicCount ?? 0) > 0).toList();
+  /// Playlists affichées : les playlists locales (même vides), puis celles
+  /// du serveur qui contiennent au moins un morceau de musique.
+  List<JItem>? get visible {
+    final server = _mine?.where((p) => (p.musicCount ?? 0) > 0);
+    if (server == null) return null;
+    return [...local, ...server];
+  }
 
   /// Playlists proposées dans « Ajouter à une playlist » : celles qui ont de
   /// la musique, plus les playlists entièrement vides (fraîchement créées).
@@ -130,6 +136,96 @@ class PlaylistStore extends ChangeNotifier {
     lastChangedId = playlistId;
   }
 
+  // ---- Playlists locales : gardées sur ce téléphone seulement ----
+  //
+  // Elles peuvent mélanger des chansons du téléphone (onglet Local) et des
+  // morceaux du serveur Jellyfin. Identifiant : « localpl:… ».
+
+  static const _localPrefix = 'localpl:';
+  static const _localKey = 'playlists.local';
+
+  /// Vrai sur Android (les playlists locales n'existent que là).
+  static bool get localSupported => LocalMusic.supported;
+
+  static bool isLocalPlaylist(String? id) =>
+      id != null && id.startsWith(_localPrefix);
+
+  final List<_LocalPlaylist> _local = [];
+
+  /// Playlists locales, par nom.
+  List<JItem> get local =>
+      [for (final l in _local) l.asItem()]
+        ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+
+  Future<void> _loadLocal() async {
+    if (!localSupported) return;
+    try {
+      final text = (await SharedPreferences.getInstance()).getString(_localKey);
+      if (text == null) return;
+      _local
+        ..clear()
+        ..addAll([
+          for (final e in jsonDecode(text) as List)
+            _LocalPlaylist.fromJson(e as Map<String, dynamic>),
+        ]);
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> _saveLocal() async {
+    await (await SharedPreferences.getInstance()).setString(
+      _localKey,
+      jsonEncode([for (final l in _local) l.toJson()]),
+    );
+  }
+
+  _LocalPlaylist _localOf(String id) => _local.firstWhere(
+    (l) => l.id == id,
+    orElse: () => throw StateError('Playlist locale introuvable'),
+  );
+
+  /// Playlist locale portant déjà le nom [name] (casse ignorée), ou null.
+  JItem? localByName(String name, {String? excludeId}) {
+    final n = name.trim().toLowerCase();
+    for (final l in _local) {
+      if (l.id != excludeId && l.name.trim().toLowerCase() == n) {
+        return l.asItem();
+      }
+    }
+    return null;
+  }
+
+  /// Crée une playlist locale (éventuellement remplie) et renvoie son id.
+  Future<String> createLocal(String name, {List<JItem> tracks = const []}) {
+    final l = _LocalPlaylist(
+      '$_localPrefix${DateTime.now().microsecondsSinceEpoch}',
+      name.trim(),
+      [],
+    );
+    _local.add(l);
+    l.add(tracks);
+    return _localChanged(l.id).then((_) => l.id);
+  }
+
+  Future<void> _localChanged(String id) async {
+    _changed(id);
+    notifyListeners();
+    await _saveLocal();
+  }
+
+  /// Playlist (locale ou du serveur) d'identifiant [id], si connue.
+  JItem? byId(String id) => isLocalPlaylist(id)
+      ? local.where((p) => p.id == id).firstOrNull
+      : playlists?.where((p) => p.id == id).firstOrNull;
+
+  /// Morceaux d'une playlist (locale ou du serveur), dans l'ordre.
+  Future<List<JItem>> tracksOf(String playlistId) async {
+    if (isLocalPlaylist(playlistId)) {
+      return List.of(_localOf(playlistId).items);
+    }
+    return session.client!.playlistTracks(playlistId);
+  }
+
   /// Crée une playlist (éventuellement déjà remplie) et renvoie son id.
   /// [private] : visible seulement par ce compte (préfixe « _-Compte-_ »).
   Future<String> create(
@@ -177,6 +273,16 @@ class PlaylistStore extends ChangeNotifier {
 
   Future<void> add(String playlistId, List<JItem> tracks) async {
     if (tracks.isEmpty) return;
+    if (isLocalPlaylist(playlistId)) {
+      _localOf(playlistId).add(tracks);
+      return _localChanged(playlistId);
+    }
+    if (tracks.any((t) => LocalMusic.isLocal(t.id))) {
+      throw StateError(
+        'les chansons du téléphone ne peuvent aller que dans une playlist '
+        'locale',
+      );
+    }
     // Le serveur limite la longueur des adresses : on envoie par paquets.
     for (var i = 0; i < tracks.length; i += 100) {
       final chunk = tracks.skip(i).take(100).map((t) => t.id).toList();
@@ -187,6 +293,12 @@ class PlaylistStore extends ChangeNotifier {
   }
 
   Future<void> remove(String playlistId, List<JItem> entries) async {
+    if (isLocalPlaylist(playlistId)) {
+      final gone = entries.map((t) => t.playlistItemId).toSet();
+      _localOf(playlistId).items
+          .removeWhere((t) => gone.contains(t.playlistItemId));
+      return _localChanged(playlistId);
+    }
     final ids = entries
         .map((t) => t.playlistItemId)
         .whereType<String>()
@@ -198,6 +310,16 @@ class PlaylistStore extends ChangeNotifier {
   }
 
   Future<void> move(String playlistId, JItem entry, int newIndex) async {
+    if (isLocalPlaylist(playlistId)) {
+      final items = _localOf(playlistId).items;
+      final from = items.indexWhere(
+        (t) => t.playlistItemId == entry.playlistItemId,
+      );
+      if (from < 0) return;
+      final t = items.removeAt(from);
+      items.insert(newIndex.clamp(0, items.length), t);
+      return _localChanged(playlistId);
+    }
     final id = entry.playlistItemId;
     if (id == null) return;
     await session.client!.movePlaylistItem(playlistId, id, newIndex);
@@ -207,6 +329,10 @@ class PlaylistStore extends ChangeNotifier {
 
   /// Renomme [p] en gardant son statut privé ou public.
   Future<void> rename(JItem p, String name) async {
+    if (isLocalPlaylist(p.id)) {
+      _localOf(p.id).name = name.trim();
+      return _localChanged(p.id);
+    }
     await session.client!.renamePlaylist(
       p.id,
       PlaylistRules.serverName(name, privateFor: p.privateOwner),
@@ -215,6 +341,10 @@ class PlaylistStore extends ChangeNotifier {
   }
 
   Future<void> delete(String playlistId) async {
+    if (isLocalPlaylist(playlistId)) {
+      _local.removeWhere((l) => l.id == playlistId);
+      return _localChanged(playlistId);
+    }
     await session.client!.deletePlaylist(playlistId);
     playlists?.removeWhere((p) => p.id == playlistId);
     notifyListeners();
@@ -225,5 +355,55 @@ class PlaylistStore extends ChangeNotifier {
     playlists = null;
     error = null;
     notifyListeners();
+  }
+}
+
+/// Playlist locale : nom et morceaux, chacun avec son propre identifiant
+/// d'entrée ([JItem.playlistItemId]) pour pouvoir retirer ou déplacer un
+/// morceau présent deux fois.
+class _LocalPlaylist {
+  final String id;
+  String name;
+  final List<JItem> items;
+  _LocalPlaylist(this.id, this.name, this.items);
+
+  static int _seq = 0;
+
+  void add(List<JItem> tracks) {
+    final stamp = DateTime.now().microsecondsSinceEpoch;
+    for (final t in tracks) {
+      items.add(
+        JItem.fromJson({...t.toJson(), 'PlaylistItemId': 'e$stamp-${_seq++}'}),
+      );
+    }
+  }
+
+  factory _LocalPlaylist.fromJson(Map<String, dynamic> j) =>
+      _LocalPlaylist(j['id'] as String, j['name'] as String, [
+        for (final e in (j['items'] as List? ?? const []))
+          JItem.fromJson(e as Map<String, dynamic>),
+      ]);
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'items': [
+      for (final t in items)
+        {...t.toJson(), 'PlaylistItemId': ?t.playlistItemId},
+    ],
+  };
+
+  /// La playlist telle qu'affichée dans les listes (pochette : celle du
+  /// premier morceau qui en a une).
+  JItem asItem() {
+    final cover = items.map((t) => t.imageItemId).nonNulls.firstOrNull;
+    return JItem(
+      id: id,
+      name: name,
+      type: 'Playlist',
+      childCount: items.length,
+      albumId: cover,
+      albumPrimaryImageTag: cover == null ? null : 'local',
+    ).withMusic([for (final t in items) t.id]);
   }
 }

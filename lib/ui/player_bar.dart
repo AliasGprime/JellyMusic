@@ -98,7 +98,9 @@ class PlayerBar extends StatelessWidget {
                   IconButton(
                     tooltip: 'Qualité : ${pc.currentSourceLabel}',
                     icon: const Icon(Icons.high_quality_outlined),
-                    onPressed: () => showSourceSheet(context),
+                    onPressed: pc.currentIsPhone
+                        ? null
+                        : () => showSourceSheet(context),
                   ),
                   IconButton(
                     tooltip: 'Ajouter à une playlist',

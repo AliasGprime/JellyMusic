@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 import 'audio/player_router.dart';
 import 'state/download_store.dart';
 import 'state/equalizer_store.dart';
+import 'state/local_music.dart';
 import 'state/player_controller.dart';
 import 'state/playlist_store.dart';
 import 'state/session.dart';
@@ -58,6 +59,7 @@ class JellyMusicApp extends StatelessWidget {
       providers: [
         ChangeNotifierProvider.value(value: session),
         ChangeNotifierProvider.value(value: downloads),
+        ChangeNotifierProvider.value(value: LocalMusic.instance),
         ChangeNotifierProvider(
           create: (_) => PlayerController(session, downloads),
         ),

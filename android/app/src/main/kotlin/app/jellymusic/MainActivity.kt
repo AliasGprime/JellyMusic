@@ -10,8 +10,25 @@ import io.flutter.plugin.common.MethodChannel
 
 // AudioServiceActivity permet à la lecture de continuer en arrière-plan.
 class MainActivity : AudioServiceActivity() {
+    private val localMusic by lazy { LocalMusic(this) }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        if (!localMusic.onPermissionResult(requestCode, grantResults)) {
+            super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // Musique du téléphone (onglet Local).
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.jellymusic/local")
+            .setMethodCallHandler { call, result ->
+                localMusic.handle(call.method, call.arguments as? Map<*, *>, result)
+            }
         // Application glissée hors des applications récentes : le code Dart
         // arrête la lecture (et prévient Jellyfin), puis l'application se
         // ferme vraiment. Sans réponse du code Dart, fermeture après 3 s.

@@ -13,6 +13,7 @@ class PlaylistStore extends ChangeNotifier {
   final Session session;
   PlaylistStore(this.session) {
     _loadLocal();
+    _loadPhone();
   }
 
   /// Toutes les playlists connues (y compris celles sans musique).
@@ -21,8 +22,10 @@ class PlaylistStore extends ChangeNotifier {
 
   /// Playlists que ce compte a le droit de voir (les playlists Spotify
   /// « __Compte__ … » des autres comptes sont exclues).
+  /// Le nombre de morceaux et la liste [JItem.musicIds] comptent aussi les
+  /// chansons du téléphone ajoutées sur cet appareil.
   Iterable<JItem>? get _mine =>
-      playlists?.where((p) => p.visibleTo(session.username));
+      playlists?.where((p) => p.visibleTo(session.username)).map(_withPhone);
 
   /// Toutes les playlists que ce compte voit (y compris vides ou vidéos).
   List<JItem>? get mine => _mine?.toList();
@@ -111,6 +114,7 @@ class PlaylistStore extends ChangeNotifier {
       playlists = list;
       _fromCache = false;
       await _saveCache(list);
+      _convertPending = _local.isNotEmpty;
     } catch (e) {
       error = e;
       // Copie hors connexion : on montre l'erreur (et « Réessayer ») plutôt
@@ -123,7 +127,13 @@ class PlaylistStore extends ChangeNotifier {
       loading = false;
       notifyListeners();
     }
+    if (_convertPending) {
+      _convertPending = false;
+      await _convertLocal();
+    }
   }
+
+  bool _convertPending = false;
 
   Future<void> ensureLoaded() async {
     if (loading) return;
@@ -136,10 +146,14 @@ class PlaylistStore extends ChangeNotifier {
     lastChangedId = playlistId;
   }
 
-  // ---- Playlists locales : gardées sur ce téléphone seulement ----
+  // ---- Anciennes playlists locales (version 1.8.0) ----
   //
-  // Elles peuvent mélanger des chansons du téléphone (onglet Local) et des
-  // morceaux du serveur Jellyfin. Identifiant : « localpl:… ».
+  // Gardées sur ce téléphone seulement, elles mélangeaient chansons du
+  // téléphone et morceaux du serveur. On n'en crée plus : dès que le serveur
+  // répond, chacune devient une playlist du serveur ([_convertLocal]), ses
+  // chansons du téléphone y restant attachées sur cet appareil. En attendant
+  // (hors connexion), elles restent visibles et utilisables.
+  // Identifiant : « localpl:… ».
 
   static const _localPrefix = 'localpl:';
   static const _localKey = 'playlists.local';
@@ -195,35 +209,200 @@ class PlaylistStore extends ChangeNotifier {
     return null;
   }
 
-  /// Crée une playlist locale (éventuellement remplie) et renvoie son id.
-  Future<String> createLocal(String name, {List<JItem> tracks = const []}) {
-    final l = _LocalPlaylist(
-      '$_localPrefix${DateTime.now().microsecondsSinceEpoch}',
-      name.trim(),
-      [],
-    );
-    _local.add(l);
-    l.add(tracks);
-    return _localChanged(l.id).then((_) => l.id);
-  }
-
   Future<void> _localChanged(String id) async {
     _changed(id);
     notifyListeners();
     await _saveLocal();
   }
 
+  /// Convertit les anciennes playlists locales en playlists du serveur
+  /// (privées) : leurs morceaux du serveur y sont vraiment ajoutés, leurs
+  /// chansons du téléphone y restent attachées sur cet appareil, à la même
+  /// place. Une playlist du serveur modifiable portant déjà ce nom est
+  /// complétée plutôt que doublée. En cas d'échec, on réessaiera plus tard.
+  Future<void> _convertLocal() async {
+    final c = session.client;
+    if (c == null || _converting) return;
+    _converting = true;
+    var done = 0;
+    try {
+      for (final l in List.of(_local)) {
+        final n = l.name.trim().toLowerCase();
+        final existing = _mine
+            ?.where((p) => !p.isLocked)
+            .where((p) => p.displayName.trim().toLowerCase() == n)
+            .firstOrNull;
+        final id =
+            existing?.id ??
+            await c.createPlaylist(
+              PlaylistRules.serverName(l.name, privateFor: session.username),
+            );
+        await _fill(id, l.items);
+        _local.remove(l);
+        _changed(id);
+        await _saveLocal();
+        await _savePhone();
+        done++;
+      }
+    } catch (_) {
+      // Réseau ou serveur : nouvel essai au prochain chargement.
+    }
+    try {
+      // Liste à jour (nouvelles playlists) ; pendant ce rechargement,
+      // [_converting] empêche de relancer la conversion.
+      if (done > 0) await refresh();
+    } finally {
+      _converting = false;
+    }
+  }
+
+  bool _converting = false;
+
+  /// Ajoute [items] à la fin de la playlist du serveur [id], dans cet ordre :
+  /// les morceaux du serveur y sont envoyés, les chansons du téléphone
+  /// restent sur cet appareil, chacune à sa place entre eux.
+  Future<void> _fill(String id, List<JItem> items) async {
+    final c = session.client!;
+    final before = await tracksOf(id);
+    final ids = [
+      for (final t in items)
+        if (!LocalMusic.isLocal(t.id)) t.id,
+    ];
+    // Le serveur limite la longueur des adresses : on envoie par paquets.
+    for (var i = 0; i < ids.length; i += 100) {
+      await c.addToPlaylist(id, ids.skip(i).take(100).toList());
+    }
+    if (ids.length == items.length) return; // aucune chanson du téléphone
+    final fresh = ids.isEmpty ? const <JItem>[] : await c.playlistTracks(id);
+    final added = fresh.skip(fresh.length - ids.length).iterator;
+    final order = [
+      ...before,
+      for (final t in items)
+        if (LocalMusic.isLocal(t.id))
+          _PhoneEntry.stamp(t)
+        else if (added.moveNext())
+          added.current,
+    ];
+    _reanchor(id, order);
+    await _savePhone();
+  }
+
+  // ---- Chansons du téléphone dans les playlists du serveur ----
+  //
+  // Le serveur ne connaît pas les chansons du téléphone : elles sont gardées
+  // sur cet appareil, rattachées à la playlist du serveur. Chacune retient le
+  // morceau du serveur qu'elle suit ([_PhoneEntry.after], identifiant
+  // d'entrée de la playlist, et [_PhoneEntry.afterTrack], identifiant du
+  // morceau, utile hors connexion) pour garder sa place dans la liste.
+
+  static const _phoneKey = 'playlists.phone';
+
+  final Map<String, List<_PhoneEntry>> _phone = {};
+
+  Future<void> _loadPhone() async {
+    if (!localSupported) return;
+    try {
+      final text = (await SharedPreferences.getInstance()).getString(_phoneKey);
+      if (text == null) return;
+      _phone.clear();
+      (jsonDecode(text) as Map).forEach((k, v) {
+        _phone[k as String] = [
+          for (final e in v as List)
+            _PhoneEntry.fromJson(e as Map<String, dynamic>),
+        ];
+      });
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> _savePhone() async {
+    _phone.removeWhere((_, v) => v.isEmpty);
+    await (await SharedPreferences.getInstance()).setString(
+      _phoneKey,
+      jsonEncode({
+        for (final e in _phone.entries)
+          e.key: [for (final p in e.value) p.toJson()],
+      }),
+    );
+  }
+
+  /// [p] avec ses chansons du téléphone comptées.
+  JItem _withPhone(JItem p) {
+    final extra = _phone[p.id];
+    if (extra == null || extra.isEmpty) return p;
+    final server = [
+      for (final id in p.musicIds ?? const <String>[])
+        JItem(id: id, name: '', type: 'Audio'),
+    ];
+    return p.withMusic([for (final t in withPhone(p.id, server)) t.id]);
+  }
+
+  /// Vrai si la playlist [playlistId] contient des chansons du téléphone.
+  bool hasPhoneSongs(String playlistId) =>
+      _phone[playlistId]?.isNotEmpty ?? false;
+
+  /// Les morceaux [server] de la playlist (dans l'ordre du serveur) avec ses
+  /// chansons du téléphone remises à leur place. Une chanson dont le morceau
+  /// de repère n'est plus là va à la fin.
+  List<JItem> withPhone(String playlistId, List<JItem> server) {
+    final extra = _phone[playlistId];
+    if (extra == null || extra.isEmpty) return server;
+    final byEntry = <String, int>{};
+    final byTrack = <String, int>{};
+    for (var i = 0; i < server.length; i++) {
+      final e = server[i].playlistItemId;
+      if (e != null) byEntry.putIfAbsent(e, () => i);
+      byTrack.putIfAbsent(server[i].id, () => i);
+    }
+    // -1 : au début ; server.length : à la fin.
+    final after = <int, List<JItem>>{};
+    for (final e in extra) {
+      final at = e.after == null && e.afterTrack == null
+          ? -1
+          : byEntry[e.after] ?? byTrack[e.afterTrack] ?? server.length;
+      (after[at] ??= []).add(e.item);
+    }
+    return [
+      ...?after[-1],
+      for (var i = 0; i < server.length; i++) ...[server[i], ...?after[i]],
+      ...?after[server.length],
+    ];
+  }
+
+  /// Retient la place des chansons du téléphone d'après [order], la liste
+  /// complète de la playlist (morceaux du serveur et chansons du téléphone).
+  void _reanchor(String playlistId, List<JItem> order) {
+    JItem? last;
+    final list = <_PhoneEntry>[];
+    for (final t in order) {
+      if (LocalMusic.isLocal(t.id)) {
+        list.add(_PhoneEntry(last?.playlistItemId, last?.id, t));
+      } else {
+        last = t;
+      }
+    }
+    _phone[playlistId] = list;
+  }
+
+  @visibleForTesting
+  void debugReanchor(String playlistId, List<JItem> order) =>
+      _reanchor(playlistId, order);
+
   /// Playlist (locale ou du serveur) d'identifiant [id], si connue.
   JItem? byId(String id) => isLocalPlaylist(id)
       ? local.where((p) => p.id == id).firstOrNull
-      : playlists?.where((p) => p.id == id).firstOrNull;
+      : _mine?.where((p) => p.id == id).firstOrNull;
 
-  /// Morceaux d'une playlist (locale ou du serveur), dans l'ordre.
+  /// Morceaux d'une playlist, dans l'ordre (avec, pour une playlist du
+  /// serveur, ses chansons du téléphone).
   Future<List<JItem>> tracksOf(String playlistId) async {
     if (isLocalPlaylist(playlistId)) {
       return List.of(_localOf(playlistId).items);
     }
-    return session.client!.playlistTracks(playlistId);
+    return withPhone(
+      playlistId,
+      await session.client!.playlistTracks(playlistId),
+    );
   }
 
   /// Crée une playlist (éventuellement déjà remplie) et renvoie son id.
@@ -239,12 +418,9 @@ class PlaylistStore extends ChangeNotifier {
         privateFor: private ? session.username : null,
       ),
     );
-    if (tracks.isNotEmpty) {
-      await add(id, tracks); // par paquets : la liste peut être longue
-    } else {
-      _changed(id);
-      await refresh();
-    }
+    if (tracks.isNotEmpty) await _fill(id, tracks);
+    _changed(id);
+    await refresh();
     return id;
   }
 
@@ -255,7 +431,8 @@ class PlaylistStore extends ChangeNotifier {
     String name, {
     bool private = false,
   }) async {
-    final tracks = await session.client!.playlistTracks(source.id);
+    // Avec ses chansons du téléphone, à la même place.
+    final tracks = await tracksOf(source.id);
     return create(name, tracks: tracks, private: private);
   }
 
@@ -277,19 +454,40 @@ class PlaylistStore extends ChangeNotifier {
       _localOf(playlistId).add(tracks);
       return _localChanged(playlistId);
     }
-    if (tracks.any((t) => LocalMusic.isLocal(t.id))) {
-      throw StateError(
-        'les chansons du téléphone ne peuvent aller que dans une playlist '
-        'locale',
-      );
-    }
+    final phone = tracks.where((t) => LocalMusic.isLocal(t.id)).toList();
+    final server = tracks.where((t) => !LocalMusic.isLocal(t.id)).toList();
     // Le serveur limite la longueur des adresses : on envoie par paquets.
-    for (var i = 0; i < tracks.length; i += 100) {
-      final chunk = tracks.skip(i).take(100).map((t) => t.id).toList();
+    for (var i = 0; i < server.length; i += 100) {
+      final chunk = server.skip(i).take(100).map((t) => t.id).toList();
       await session.client!.addToPlaylist(playlistId, chunk);
     }
+    if (phone.isNotEmpty) {
+      // À la fin : après le dernier morceau du serveur.
+      JItem? last;
+      if (!session.offline) {
+        try {
+          last = (await session.client!.playlistTracks(playlistId)).lastOrNull;
+        } catch (_) {}
+      }
+      final lastId =
+          last?.id ??
+          playlists
+              ?.where((p) => p.id == playlistId)
+              .firstOrNull
+              ?.musicIds
+              ?.lastOrNull;
+      (_phone[playlistId] ??= []).addAll([
+        for (final t in phone)
+          _PhoneEntry(last?.playlistItemId, lastId, _PhoneEntry.stamp(t)),
+      ]);
+      await _savePhone();
+    }
     _changed(playlistId);
-    await refresh();
+    if (server.isEmpty) {
+      notifyListeners();
+    } else {
+      await refresh();
+    }
   }
 
   Future<void> remove(String playlistId, List<JItem> entries) async {
@@ -299,14 +497,40 @@ class PlaylistStore extends ChangeNotifier {
           .removeWhere((t) => gone.contains(t.playlistItemId));
       return _localChanged(playlistId);
     }
+    final phone = entries
+        .where((t) => LocalMusic.isLocal(t.id))
+        .map((t) => t.playlistItemId)
+        .toSet();
     final ids = entries
+        .where((t) => !LocalMusic.isLocal(t.id))
         .map((t) => t.playlistItemId)
         .whereType<String>()
         .toList();
-    if (ids.isEmpty) return;
-    await session.client!.removeFromPlaylist(playlistId, ids);
+    if (ids.isNotEmpty) {
+      // Les chansons du téléphone qui suivaient un morceau retiré suivent
+      // désormais le morceau d'avant.
+      final extra = _phone[playlistId];
+      if (extra != null && extra.isNotEmpty) {
+        final gone = ids.toSet();
+        final order = (await tracksOf(playlistId))
+            .where((t) => !gone.contains(t.playlistItemId))
+            .toList();
+        _reanchor(playlistId, order);
+      }
+      await session.client!.removeFromPlaylist(playlistId, ids);
+    }
+    if (phone.isNotEmpty) {
+      _phone[playlistId]?.removeWhere(
+        (e) => phone.contains(e.item.playlistItemId),
+      );
+    }
+    if (phone.isNotEmpty || ids.isNotEmpty) await _savePhone();
     _changed(playlistId);
-    await refresh();
+    if (ids.isEmpty) {
+      notifyListeners();
+    } else {
+      await refresh();
+    }
   }
 
   Future<void> move(String playlistId, JItem entry, int newIndex) async {
@@ -320,9 +544,40 @@ class PlaylistStore extends ChangeNotifier {
       items.insert(newIndex.clamp(0, items.length), t);
       return _localChanged(playlistId);
     }
-    final id = entry.playlistItemId;
-    if (id == null) return;
-    await session.client!.movePlaylistItem(playlistId, id, newIndex);
+    final order = await tracksOf(playlistId);
+    final from = order.indexWhere(
+      (t) => t.playlistItemId == entry.playlistItemId,
+    );
+    if (from < 0) return;
+    final t = order.removeAt(from);
+    order.insert(newIndex.clamp(0, order.length), t);
+    return reorder(playlistId, t, order);
+  }
+
+  /// Déplace [entry] : [order] est la playlist complète dans son nouvel
+  /// ordre (morceaux du serveur et chansons du téléphone).
+  Future<void> reorder(
+    String playlistId,
+    JItem entry,
+    List<JItem> order,
+  ) async {
+    if (isLocalPlaylist(playlistId)) {
+      return move(playlistId, entry, order.indexOf(entry));
+    }
+    if (!LocalMusic.isLocal(entry.id)) {
+      final id = entry.playlistItemId;
+      if (id == null) return;
+      // Place parmi les seuls morceaux du serveur.
+      final at = order
+          .where((t) => !LocalMusic.isLocal(t.id))
+          .toList()
+          .indexWhere((t) => t.playlistItemId == id);
+      await session.client!.movePlaylistItem(playlistId, id, at);
+    }
+    if (hasPhoneSongs(playlistId)) {
+      _reanchor(playlistId, order);
+      await _savePhone();
+    }
     _changed(playlistId);
     notifyListeners();
   }
@@ -346,6 +601,7 @@ class PlaylistStore extends ChangeNotifier {
       return _localChanged(playlistId);
     }
     await session.client!.deletePlaylist(playlistId);
+    if (_phone.remove(playlistId) != null) await _savePhone();
     playlists?.removeWhere((p) => p.id == playlistId);
     notifyListeners();
     await refresh();
@@ -406,4 +662,34 @@ class _LocalPlaylist {
       albumPrimaryImageTag: cover == null ? null : 'local',
     ).withMusic([for (final t in items) t.id]);
   }
+}
+
+/// Chanson du téléphone dans une playlist du serveur : gardée sur cet
+/// appareil, avec le morceau du serveur qu'elle suit (null : au début).
+class _PhoneEntry {
+  final String? after; // identifiant d'entrée dans la playlist du serveur
+  final String? afterTrack; // identifiant du morceau (hors connexion)
+  final JItem item; // la chanson, avec son propre identifiant d'entrée
+  _PhoneEntry(this.after, this.afterTrack, this.item);
+
+  static int _seq = 0;
+
+  /// Copie de la chanson [t] avec son propre identifiant d'entrée (pour
+  /// retirer ou déplacer une chanson présente deux fois).
+  static JItem stamp(JItem t) => JItem.fromJson({
+    ...t.toJson(),
+    'PlaylistItemId': 'p${DateTime.now().microsecondsSinceEpoch}-${_seq++}',
+  });
+
+  factory _PhoneEntry.fromJson(Map<String, dynamic> j) => _PhoneEntry(
+    j['after'] as String?,
+    j['afterTrack'] as String?,
+    JItem.fromJson(j['item'] as Map<String, dynamic>),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'after': ?after,
+    'afterTrack': ?afterTrack,
+    'item': {...item.toJson(), 'PlaylistItemId': ?item.playlistItemId},
+  };
 }

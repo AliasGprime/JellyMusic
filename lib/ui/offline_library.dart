@@ -138,10 +138,12 @@ class OfflineLibrary {
     final out = <(String, List<JItem>)>[];
     final seen = <String>{};
     for (final p in store.mine ?? const <JItem>[]) {
-      final t = [
+      // Morceaux téléchargés, avec les chansons du téléphone ajoutées à la
+      // playlist sur cet appareil.
+      final t = store.withPhone(p.id, [
         for (final id in p.musicIds ?? const <String>[])
           if (downloads!.entries[id] != null) downloads!.entries[id]!.track,
-      ];
+      ]);
       if (t.isEmpty) continue;
       seen.add(p.id);
       out.add((p.displayName, t));
@@ -196,7 +198,11 @@ class OfflineTracksScreen extends StatelessWidget {
     required this.tracks,
     this.album = false,
     this.addToPlaylist = false,
+    this.markPhone = false,
   });
+
+  /// Playlist : mention « Locale » devant les chansons du téléphone.
+  final bool markPhone;
 
   @override
   Widget build(BuildContext context) {
@@ -222,6 +228,7 @@ class OfflineTracksScreen extends StatelessWidget {
               index: i,
               showCover: !album,
               showNumber: album,
+              markPhone: markPhone,
             ),
           const SizedBox(height: 16),
         ],
@@ -376,8 +383,8 @@ class _OfflinePlaylistsState extends State<_OfflinePlaylists> {
         child: Padding(
           padding: EdgeInsets.all(24),
           child: Text(
-            'Aucune playlist avec des morceaux téléchargés, ni playlist '
-            'locale.',
+            'Aucune playlist avec des morceaux téléchargés ou des chansons '
+            'du téléphone.',
             textAlign: TextAlign.center,
           ),
         ),
@@ -416,11 +423,17 @@ class _OfflinePlaylistsState extends State<_OfflinePlaylists> {
           ),
           title: Text(name),
           subtitle: Text(
-            n == 1 ? '1 morceau téléchargé' : '$n morceaux téléchargés',
+            n == 1
+                ? '1 morceau sur le téléphone'
+                : '$n morceaux sur le téléphone',
           ),
           onTap: () => Navigator.of(context).push(
             MaterialPageRoute(
-              builder: (_) => OfflineTracksScreen(title: name, tracks: tracks),
+              builder: (_) => OfflineTracksScreen(
+                title: name,
+                tracks: tracks,
+                markPhone: true,
+              ),
             ),
           ),
         );

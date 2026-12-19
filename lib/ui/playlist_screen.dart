@@ -127,7 +127,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
     final t = tracks.removeAt(oldIndex);
     setState(() => tracks.insert(newIndex, t));
     try {
-      await _store.move(_id, t, newIndex);
+      await _store.reorder(_id, t, List.of(tracks));
       _seenRevision = _store.revision;
     } catch (e) {
       _snack('Déplacement impossible : $e');
@@ -161,6 +161,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
       final again = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
+          scrollable: true,
           title: Text('« ${existing!.name} » existe déjà'),
           content: Text(
             '${describeExisting(existing)}\n\n'
@@ -195,6 +196,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
+        scrollable: true,
         title: const Text('Supprimer la playlist ?'),
         content: Text(
           _isLocal
@@ -270,6 +272,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
+        scrollable: true,
         title: Text(private ? 'Rendre privée ?' : 'Rendre publique ?'),
         content: Text(
           private
@@ -330,6 +333,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
       final again = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
+          scrollable: true,
           title: Text('« ${existing!.displayName} » existe déjà'),
           content: Text(
             '${describeExisting(existing)}\n\n'
@@ -459,8 +463,9 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
         child: _locked
             ? ListView.builder(
                 itemCount: tracks.length + 1,
-                itemBuilder: (context, i) =>
-                    i == 0 ? header : TrackTile(tracks: tracks, index: i - 1),
+                itemBuilder: (context, i) => i == 0
+                    ? header
+                    : TrackTile(tracks: tracks, index: i - 1, markPhone: true),
               )
             : ReorderableListView.builder(
                 header: header,
@@ -487,6 +492,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                       index: i,
                       onRemove: () => _remove(i),
                       onRemoveOffline: _isLocal,
+                      markPhone: !_isLocal,
                       dragHandle: ReorderableDragStartListener(
                         index: i,
                         child: const Padding(

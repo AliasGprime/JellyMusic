@@ -6,6 +6,7 @@ import 'package:jellymusic/state/download_store.dart';
 import 'package:jellymusic/state/equalizer_store.dart';
 import 'package:jellymusic/state/local_music.dart';
 import 'package:jellymusic/state/player_controller.dart';
+import 'package:jellymusic/state/playlist_store.dart';
 import 'package:jellymusic/state/session.dart';
 import 'package:jellymusic/ui/offline_library.dart';
 import 'package:jellymusic/update/update_dialog.dart';
@@ -240,5 +241,48 @@ void main() {
       'local:1',
     ]);
     expect(lib.artists.single.name, 'Artiste');
+  });
+
+  test('chansons du téléphone gardées à leur place dans une playlist', () {
+    final store = PlaylistStore(Session());
+    JItem t(String id, [String? entry]) => JItem.fromJson({
+      'Id': id,
+      'Name': id,
+      'Type': 'Audio',
+      'PlaylistItemId': ?entry,
+    });
+    final a = t('a', 'e1'), b = t('b', 'e2'), c = t('c', 'e3');
+    final l1 = t('local:1', 'p1'), l2 = t('local:2', 'p2');
+    final l3 = t('local:3', 'p3');
+    List<String> ids(List<JItem> l) => [for (final x in l) x.id];
+
+    store.debugReanchor('pl', [l1, a, b, l2, c, l3]);
+    expect(ids(store.withPhone('pl', [a, b, c])), [
+      'local:1',
+      'a',
+      'b',
+      'local:2',
+      'c',
+      'local:3',
+    ]);
+    // Hors connexion : morceaux téléchargés, sans identifiant d'entrée.
+    expect(ids(store.withPhone('pl', [t('a'), t('c')])), [
+      'local:1',
+      'a',
+      'c',
+      'local:3',
+      'local:2',
+    ]);
+    // Le morceau du serveur déplacé emmène la chanson qui le suit.
+    expect(ids(store.withPhone('pl', [b, a, c])), [
+      'local:1',
+      'b',
+      'local:2',
+      'a',
+      'c',
+      'local:3',
+    ]);
+    expect(store.hasPhoneSongs('pl'), isTrue);
+    expect(store.withPhone('autre', [a]), [a]);
   });
 }

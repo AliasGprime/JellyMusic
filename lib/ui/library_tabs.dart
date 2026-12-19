@@ -28,6 +28,8 @@ class _SegmentedPagesState extends State<SegmentedPages> {
 
   @override
   Widget build(BuildContext context) {
+    final narrow =
+        MediaQuery.sizeOf(context).width < 120.0 * widget.labels.length;
     return Column(
       children: [
         Padding(
@@ -40,8 +42,13 @@ class _SegmentedPagesState extends State<SegmentedPages> {
                 for (var i = 0; i < widget.labels.length; i++)
                   ButtonSegment(
                     value: i,
-                    icon: Icon(widget.icons[i]),
-                    label: Text(widget.labels[i]),
+                    // Petit écran : sans icône, et le mot rapetisse au lieu
+                    // d'être coupé en deux lignes.
+                    icon: narrow ? null : Icon(widget.icons[i]),
+                    label: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(widget.labels[i], maxLines: 1),
+                    ),
                   ),
               ],
               selected: {_i},

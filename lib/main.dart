@@ -82,6 +82,7 @@ class JellyMusicApp extends StatelessWidget {
           colorSchemeSeed: const Color(0xFF7C4DFF),
           brightness: Brightness.dark,
         ),
+        builder: (context, child) => _CompactDialogs(child: child!),
         home: _StartupUpdateCheck(
           child: Consumer<Session>(
             builder: (_, s, __) => s.isLoggedIn
@@ -90,6 +91,34 @@ class JellyMusicApp extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Petit écran (ou clavier ouvert qui ne laisse presque plus de place) :
+/// les fenêtres prennent moins de marge et un titre plus petit, pour que le
+/// champ de saisie et les boutons restent visibles.
+class _CompactDialogs extends StatelessWidget {
+  final Widget child;
+  const _CompactDialogs({required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    final mq = MediaQuery.of(context);
+    final room = mq.size.height - mq.viewInsets.bottom - mq.padding.vertical;
+    if (room >= 520) return child;
+    final theme = Theme.of(context);
+    return Theme(
+      data: theme.copyWith(
+        dialogTheme: theme.dialogTheme.copyWith(
+          insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          titleTextStyle: theme.textTheme.titleLarge?.copyWith(
+            color: theme.colorScheme.onSurface,
+          ),
+          actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+        ),
+      ),
+      child: child,
     );
   }
 }

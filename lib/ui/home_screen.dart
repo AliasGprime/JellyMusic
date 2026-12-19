@@ -288,9 +288,9 @@ class _HomeScreenState extends State<HomeScreen> {
         index: _tab,
         children: pages,
       ),
-      // Hors connexion (Android) : playlist locale seulement.
-      floatingActionButton:
-          _tab == 3 && (!offline || PlaylistStore.localSupported)
+      // Hors connexion : pas de création (une playlist se crée sur le
+      // serveur).
+      floatingActionButton: _tab == 3 && !offline
           ? const NewPlaylistButton()
           : null,
       bottomNavigationBar: Column(
@@ -474,10 +474,7 @@ class _HomeScreenState extends State<HomeScreen> {
                               builder: (_) => Scaffold(
                                 appBar: AppBar(title: Text(_titles[i])),
                                 body: pages[i],
-                                floatingActionButton:
-                                    i == 3 &&
-                                        (!offline ||
-                                            PlaylistStore.localSupported)
+                                floatingActionButton: i == 3 && !offline
                                     ? const NewPlaylistButton()
                                     : null,
                               ),

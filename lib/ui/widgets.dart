@@ -149,7 +149,12 @@ class TrackTile extends StatelessWidget {
     this.onRemove,
     this.onRemoveOffline = false,
     this.dragHandle,
+    this.markPhone = false,
   });
+
+  /// Dans une playlist du serveur : mention « Locale » devant une chanson du
+  /// téléphone (gardée sur cet appareil seulement, absente du serveur).
+  final bool markPhone;
 
   /// [onRemove] possible même hors connexion (playlist locale).
   final bool onRemoveOffline;
@@ -204,6 +209,32 @@ class TrackTile extends StatelessWidget {
                     Icons.download_done,
                     size: 16,
                     color: Theme.of(context).colorScheme.primary,
+                  ),
+                ),
+              ),
+            if (markPhone && LocalMusic.isLocal(t.id))
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: Tooltip(
+                  message:
+                      'Chanson du téléphone : dans cette playlist sur cet '
+                      'appareil seulement, pas sur le serveur',
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.phone_android,
+                        size: 15,
+                        color: Theme.of(context).colorScheme.tertiary,
+                      ),
+                      Text(
+                        'Locale',
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.tertiary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),

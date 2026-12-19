@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../models.dart';
 import '../state/playlist_store.dart';
+import 'library_tabs.dart';
 import 'playlist_picker.dart';
 import 'playlist_screen.dart';
 import 'widgets.dart';
@@ -36,6 +37,17 @@ class _PlaylistsTabState extends State<PlaylistsTab> {
       }
       return const Center(child: CircularProgressIndicator());
     }
+    final spotify = list.where((p) => p.isSpotify).toList();
+    final mine = list.where((p) => !p.isSpotify).toList();
+    return PlaylistSplit(
+      server: mine.isEmpty && spotify.isNotEmpty
+          ? const _NoServerPlaylist()
+          : _list(store, mine),
+      spotify: spotify.isEmpty ? null : _list(store, spotify),
+    );
+  }
+
+  Widget _list(PlaylistStore store, List<JItem> list) {
     if (list.isEmpty) {
       return Center(
         child: Padding(
@@ -88,6 +100,41 @@ class _PlaylistsTabState extends State<PlaylistsTab> {
       ),
     );
   }
+}
+
+/// Onglet Playlists : sous-onglets « Serveur » (vos playlists) et
+/// « Spotify » (playlists importées, verrouillées). Sans playlist Spotify,
+/// seulement la liste [server].
+class PlaylistSplit extends StatelessWidget {
+  final Widget server;
+  final Widget? spotify;
+  const PlaylistSplit({super.key, required this.server, this.spotify});
+
+  @override
+  Widget build(BuildContext context) {
+    if (spotify == null) return server;
+    return SegmentedPages(
+      labels: const ['Serveur', 'Spotify'],
+      icons: const [Icons.dns_outlined, Icons.lock_outline],
+      children: [server, spotify!],
+    );
+  }
+}
+
+class _NoServerPlaylist extends StatelessWidget {
+  const _NoServerPlaylist();
+
+  @override
+  Widget build(BuildContext context) => const Center(
+    child: Padding(
+      padding: EdgeInsets.all(24),
+      child: Text(
+        'Aucune playlist à vous pour l\'instant : créez-en une avec le '
+        'bouton « Nouvelle playlist ».',
+        textAlign: TextAlign.center,
+      ),
+    ),
+  );
 }
 
 /// Bouton flottant « Nouvelle playlist ».

@@ -10,6 +10,7 @@ import 'local_library.dart';
 import 'mini_player.dart';
 import 'playlist_picker.dart';
 import 'playlist_screen.dart';
+import 'playlists_tab.dart';
 import 'widgets.dart';
 
 /// Bibliothèque hors connexion : artistes, albums, morceaux et playlists
@@ -134,8 +135,12 @@ class OfflineLibrary {
 
   /// Playlists qui contiennent au moins un morceau téléchargé, avec la liste
   /// de ces morceaux dans l'ordre de la playlist.
-  List<(String name, List<JItem> tracks)> playlists(PlaylistStore store) {
-    final out = <(String, List<JItem>)>[];
+  /// Playlists hors connexion : nom, morceaux sur le téléphone, et vrai pour
+  /// une playlist Spotify.
+  List<(String name, List<JItem> tracks, bool spotify)> playlists(
+    PlaylistStore store,
+  ) {
+    final out = <(String, List<JItem>, bool)>[];
     final seen = <String>{};
     for (final p in store.mine ?? const <JItem>[]) {
       // Morceaux téléchargés, avec les chansons du téléphone ajoutées à la
@@ -146,13 +151,18 @@ class OfflineLibrary {
       ]);
       if (t.isEmpty) continue;
       seen.add(p.id);
-      out.add((p.displayName, t));
+      out.add((p.displayName, t, p.isSpotify));
     }
     // Playlists téléchargées absentes de la copie de la liste du serveur.
     for (final p in downloads!.playlists.values) {
       if (seen.contains(p.id)) continue;
       final t = downloads!.tracksOf(p);
-      if (t.isNotEmpty) out.add((p.name, t));
+      if (t.isNotEmpty) {
+        final spotify =
+            JItem(id: p.id, name: p.name, type: 'Playlist').isSpotify ||
+            p.name.endsWith('(Spotify)');
+        out.add((p.name, t, spotify));
+      }
     }
     out.sort((a, b) => a.$1.toLowerCase().compareTo(b.$1.toLowerCase()));
     return out;
@@ -378,6 +388,21 @@ class _OfflinePlaylistsState extends State<_OfflinePlaylists> {
     final list = lib.playlists(store);
     // Playlists locales : sur le téléphone, ouvertes normalement.
     final local = store.local;
+    final spotify = list.where((e) => e.$3).toList();
+    final mine = list.where((e) => !e.$3).toList();
+    if (spotify.isEmpty) return _list(context, lib, local, mine);
+    return PlaylistSplit(
+      server: _list(context, lib, local, mine),
+      spotify: _list(context, lib, const [], spotify),
+    );
+  }
+
+  Widget _list(
+    BuildContext context,
+    OfflineLibrary lib,
+    List<JItem> local,
+    List<(String, List<JItem>, bool)> list,
+  ) {
     if (list.isEmpty && local.isEmpty) {
       return const Center(
         child: Padding(
@@ -410,7 +435,7 @@ class _OfflinePlaylistsState extends State<_OfflinePlaylists> {
             ),
           );
         }
-        final (name, tracks) = list[i - local.length];
+        final (name, tracks, _) = list[i - local.length];
         final n = tracks.length;
         return ListTile(
           // Pochette d'un des morceaux téléchargés.

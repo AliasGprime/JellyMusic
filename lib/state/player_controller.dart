@@ -588,18 +588,26 @@ class PlayerController extends ChangeNotifier {
     _memFailed.clear();
   }
 
-  /// Remplace la file et lance la lecture.
+  /// Vrai si le mode aléatoire a été allumé par un bouton « Aléatoire » et
+  /// non par l'icône du lecteur : il ne vaut alors que pour cette file.
+  bool _shuffleForQueue = false;
+
+  /// Remplace la file et lance la lecture. [shuffle] : en mode aléatoire, à
+  /// partir d'un morceau au hasard ; [premixed] : aléatoire aussi, mais
+  /// [items] est déjà mélangé.
   Future<void> playItems(
     List<JItem> items, {
     int start = 0,
     bool shuffle = false,
+    bool premixed = false,
   }) async {
     if (items.isEmpty || _client == null) return;
+    final random = shuffle || premixed;
     final net = await _network();
     // Hors connexion : seulement les morceaux téléchargés.
     final d = downloads;
     if (!kIsWeb && d != null && (session.offline || net == _Net.none)) {
-      final chosen = shuffle ? null : items[start.clamp(0, items.length - 1)];
+      final chosen = random ? null : items[start.clamp(0, items.length - 1)];
       final avail = items.where(_onPhone).toList();
       if (avail.isEmpty || (chosen != null && !avail.contains(chosen))) {
         _messages.add(
@@ -622,11 +630,12 @@ class PlayerController extends ChangeNotifier {
     _queueKbps = kbps;
     _queueOnWifi = net == _Net.wifi;
     _memFailed.clear();
-    var list = items;
-    var index = start;
-    if (shuffle) {
-      list = List.of(items)..shuffle();
-      index = 0;
+    final index = shuffle ? math.Random().nextInt(items.length) : start;
+    // Lancer une liste en aléatoire, c'est vouloir entendre ses morceaux l'un
+    // après l'autre : « répéter ce morceau » bloquerait sur le premier, on
+    // répète plutôt toute la file.
+    if (random && player.loopMode == LoopMode.one) {
+      await _setRepeat(LoopMode.all);
     }
     lastError = null;
     _endCrossfade();
@@ -635,14 +644,20 @@ class PlayerController extends ChangeNotifier {
     // l'écran affichait le nouveau. On l'arrête pour repartir à neuf.
     if (kIsWeb && player.audioSource != null) await player.stop();
     try {
+      if (random && !player.shuffleModeEnabled) {
+        _shuffleForQueue = true;
+        await player.setShuffleModeEnabled(true);
+      } else if (!random && _shuffleForQueue) {
+        _shuffleForQueue = false;
+        await player.setShuffleModeEnabled(false);
+      }
       await player.setAudioSources(
-        list.map(_sourceFor).toList(),
+        items.map(_sourceFor).toList(),
         initialIndex: index,
         shuffleOrder: _order = QueueShuffleOrder(),
       );
-      // Mode aléatoire mémorisé : nouveau mélange, en commençant par le
-      // morceau choisi.
-      if (player.shuffleModeEnabled) await player.shuffle();
+      // Mode aléatoire : le chargement a déjà mélangé la file, en commençant
+      // par le morceau choisi. Ne pas mélanger encore (voir [_reshuffle]).
     } on PlayerInterruptedException {
       return;
     } on PlayerException catch (e) {
@@ -700,10 +715,22 @@ class PlayerController extends ChangeNotifier {
   static const _kShuffle = 'player.shuffle';
   static const _kRepeat = 'player.repeat';
 
+  /// Nouveau mélange de la file, en commençant par le morceau en cours.
+  Future<void> _reshuffle() async {
+    await player.shuffle();
+    // Android : just_audio ne transmet pas ce nouvel ordre au moteur, qui
+    // jouait donc d'autres morceaux que ceux affichés dans la file. Un ajout
+    // vide le transmet.
+    if (!kIsWeb && player.sequence.isNotEmpty) {
+      await player.insertAudioSources(player.sequence.length, const []);
+    }
+  }
+
   /// Aléatoire et répétition sont mémorisés entre les sessions.
   Future<void> toggleShuffle() async {
     final enable = !player.shuffleModeEnabled;
-    if (enable) await player.shuffle();
+    _shuffleForQueue = false;
+    if (enable) await _reshuffle();
     await player.setShuffleModeEnabled(enable);
     notifyListeners();
     await (await SharedPreferences.getInstance()).setBool(_kShuffle, enable);
@@ -960,7 +987,6 @@ class PlayerController extends ChangeNotifier {
       initialPosition: pos,
       shuffleOrder: _order = QueueShuffleOrder(),
     );
-    if (player.shuffleModeEnabled) await player.shuffle();
     if (wasPlaying && !player.playing) player.play();
     notifyListeners();
   }
@@ -1160,9 +1186,13 @@ class PlayerController extends ChangeNotifier {
   Future<void> cycleRepeat() async {
     const order = [LoopMode.off, LoopMode.all, LoopMode.one];
     final next = order[(order.indexOf(player.loopMode) + 1) % order.length];
-    await player.setLoopMode(next);
+    await _setRepeat(next);
+  }
+
+  Future<void> _setRepeat(LoopMode mode) async {
+    await player.setLoopMode(mode);
     notifyListeners();
-    await (await SharedPreferences.getInstance()).setInt(_kRepeat, next.index);
+    await (await SharedPreferences.getInstance()).setInt(_kRepeat, mode.index);
   }
 
   /// « Précédent » : revient au début si on est à plus de 3 secondes.

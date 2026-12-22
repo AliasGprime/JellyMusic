@@ -158,7 +158,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final client = context.read<Session>().client!;
     final messenger = ScaffoldMessenger.of(context);
     try {
-      await player.playItems(await client.randomSongs());
+      await player.playItems(await client.randomSongs(), premixed: true);
     } catch (e) {
       messenger.showSnackBar(SnackBar(content: Text('$e')));
     }

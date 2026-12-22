@@ -462,7 +462,11 @@ class PlayButtons extends StatelessWidget {
       final premixed = shuffle && loadShuffled != null;
       final tracks = await (premixed ? loadShuffled!() : loadTracks());
       if (tracks.isEmpty) return;
-      await player.playItems(tracks, shuffle: shuffle && !premixed);
+      await player.playItems(
+        tracks,
+        shuffle: shuffle && !premixed,
+        premixed: premixed,
+      );
     } catch (e) {
       messenger.showSnackBar(SnackBar(content: Text('$e')));
     }

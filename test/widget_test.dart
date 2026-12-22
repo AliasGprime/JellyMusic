@@ -285,4 +285,48 @@ void main() {
     expect(store.hasPhoneSongs('pl'), isTrue);
     expect(store.withPhone('autre', [a]), [a]);
   });
+
+  test('téléchargements rattachés quand le serveur change leurs ids', () {
+    JItem t(String id, String name, String artist, String album, int sec) =>
+        JItem.fromJson({
+          'Id': id,
+          'Name': name,
+          'Type': 'Audio',
+          'Artists': [artist],
+          'Album': album,
+          'AlbumId': 'al-$id',
+          'AlbumPrimaryImageTag': 'x',
+          'RunTimeTicks': sec * 10000000,
+        });
+    final old = t('v1', '21 Guns', 'Green Day', '21st Century', 321);
+    final other = t('n0', '21 guns', 'Green Day', 'Compilation', 321);
+    final same = t('n1', '21 Guns', 'Green Day', '21st Century', 322);
+    final live = t('n2', '21 Guns', 'Green Day', '21st Century', 400);
+    final cover = t('n3', '21 Guns', 'Autre', '21st Century', 321);
+    expect(DownloadStore.matchMoved(old, [live, cover]), isNull);
+    expect(DownloadStore.matchMoved(old, [live, other, same])?.id, 'n1');
+    // Deux fichiers de la même chanson : celui qui n'est pas encore pris.
+    expect(DownloadStore.matchMoved(old, [other, same], {'n1'})?.id, 'n0');
+    expect(DownloadStore.matchMoved(old, [same], {'n1'})?.id, 'n1');
+
+    final d = DownloadStore(Session());
+    final old2 = t('v2', 'B', 'X', 'Y', 100),
+        new2 = t('m2', 'B', 'X', 'Y', 100);
+    for (final (x, f) in [(old, '/1'), (old2, '/2'), (new2, '/3')]) {
+      d.entries[x.id] = DownloadEntry(track: x, file: f, bytes: 1);
+    }
+    d.covers['al-v1'] = '/c1';
+    d.playlists['p'] = const DownloadedPlaylist('p', 'Rock', ['v1', 'v2']);
+    final unused = d.applyMoved(
+      {'v1': same, 'v2': new2},
+      {'p': const JItem(id: 'q', name: 'Rock', type: 'Playlist')},
+    );
+    expect(unused, ['/2']);
+    expect(d.entries.keys, unorderedEquals(['n1', 'm2']));
+    expect(d.fileFor('n1'), '/1');
+    expect(d.coverFor('al-n1'), '/c1');
+    expect(d.playlists.keys, ['q']);
+    expect(d.playlists['q']!.trackIds, ['n1', 'm2']);
+    expect(d.offlineStateOf(['n1', 'm2']), OfflineState.complete);
+  });
 }

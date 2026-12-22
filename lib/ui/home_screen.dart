@@ -43,22 +43,25 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
-    _session.addListener(_fillGenres);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _fillGenres());
+    _session.addListener(_updateDownloads);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _updateDownloads());
   }
 
   @override
   void dispose() {
-    _session.removeListener(_fillGenres);
+    _session.removeListener(_updateDownloads);
     super.dispose();
   }
 
-  /// Serveur disponible : genres des morceaux téléchargés par une ancienne
-  /// version (pour l'onglet Genres hors connexion).
-  void _fillGenres() {
+  /// Serveur disponible : rattache les téléchargements dont l'identifiant a
+  /// changé sur le serveur, puis complète les genres des morceaux téléchargés
+  /// par une ancienne version (pour l'onglet Genres hors connexion).
+  Future<void> _updateDownloads() async {
     final c = _session.client;
     if (!mounted || c == null || _session.offline) return;
-    context.read<DownloadStore>().fillGenres(c);
+    final downloads = context.read<DownloadStore>();
+    await downloads.relink(c);
+    await downloads.fillGenres(c);
   }
 
   /// Mise en page « ordinateur » : un navigateur par onglet, pour que les

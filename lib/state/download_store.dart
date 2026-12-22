@@ -126,6 +126,7 @@ class DownloadStore extends ChangeNotifier {
         (j['covers'] as Map? ?? const {}).forEach((k, v) {
           if (File(v as String).existsSync()) covers[k as String] = v;
         });
+        _fullSearchAt = DateTime.tryParse('${j['fullSearchAt']}');
       }
     } catch (e) {
       debugPrint('Téléchargements : index illisible ($e)');
@@ -140,6 +141,7 @@ class DownloadStore extends ChangeNotifier {
       'tracks': [for (final e in entries.values) e.toJson()],
       'playlists': [for (final p in playlists.values) p.toJson()],
       'covers': covers,
+      'fullSearchAt': ?_fullSearchAt?.toIso8601String(),
     };
     final tmp = File('${dir.path}/index.json.tmp');
     await tmp.writeAsString(jsonEncode(j));
@@ -147,6 +149,204 @@ class DownloadStore extends ChangeNotifier {
   }
 
   bool isDownloaded(String trackId) => entries.containsKey(trackId);
+
+  // ---- Morceaux dont l'identifiant a changé sur le serveur ----
+  //
+  // Jellyfin tire l'identifiant d'un morceau de l'adresse de son fichier :
+  // un fichier déplacé, renommé ou converti devient un « nouveau » morceau.
+  // On rattache alors le téléchargement au nouveau, sans retélécharger.
+
+  bool _relinking = false;
+  bool _relinked = false;
+
+  /// Dernière recherche dans toute la bibliothèque (une par jour au plus :
+  /// la liste complète est longue).
+  DateTime? _fullSearchAt;
+
+  /// Rattache les téléchargements que le serveur ne connaît plus à leur
+  /// nouveau morceau. Ceux qui ne sont pas reconnus restent tels quels.
+  Future<void> relink(JellyfinClient client) async {
+    if (_relinking || _relinked || entries.isEmpty) return;
+    _relinking = true;
+    try {
+      final ids = [...entries.keys, ...playlists.keys];
+      final known = <String>{};
+      for (var i = 0; i < ids.length; i += 100) {
+        final batch = ids.sublist(i, (i + 100).clamp(0, ids.length));
+        known.addAll((await client.itemsByIds(batch)).map((t) => t.id));
+      }
+      final missing = {
+        for (final id in entries.keys)
+          if (!known.contains(id)) id,
+      };
+      if (ids.every(known.contains)) {
+        _relinked = true;
+        return;
+      }
+      // D'abord parmi les morceaux de la playlist du même nom.
+      final server = [
+        for (final p in await client.playlists())
+          if (p.visibleTo(session.username)) p,
+      ];
+      final moved = <String, JItem>{};
+      // Chaque nouveau morceau ne sert qu'une fois : une playlist peut
+      // contenir deux fichiers de la même chanson.
+      final taken = <String>{};
+      JItem? find(JItem old, List<JItem> pool) => matchMoved(old, [
+        for (final t in pool)
+          if (!taken.contains(t.id)) t,
+      ], entries.keys.toSet());
+      final movedPlaylists = <String, JItem>{};
+      for (final d in playlists.values.toList()) {
+        final p =
+            server.where((p) => p.id == d.id).firstOrNull ??
+            server.where((p) => p.displayName == d.name).firstOrNull;
+        if (p == null) continue;
+        if (p.id != d.id) movedPlaylists[d.id] = p;
+        if (!d.trackIds.any(missing.contains)) continue;
+        final tracks = await client.playlistTracks(p.id);
+        for (var i = 0; i < d.trackIds.length; i++) {
+          final id = d.trackIds[i];
+          final old = entries[id]?.track;
+          if (old == null || !missing.contains(id) || moved.containsKey(id)) {
+            continue;
+          }
+          final t =
+              find(old, tracks) ??
+              // Titre corrigé : même place, même artiste, même durée.
+              (tracks.length == d.trackIds.length &&
+                      !taken.contains(tracks[i].id) &&
+                      _sameArtist(old, tracks[i]) &&
+                      _closeDuration(old, tracks[i], 1)
+                  ? tracks[i]
+                  : null);
+          if (t != null) {
+            moved[id] = t;
+            taken.add(t.id);
+          }
+        }
+      }
+      // Puis dans toute la bibliothèque.
+      final left = missing.where((id) => !moved.containsKey(id)).toList();
+      final last = _fullSearchAt;
+      if (left.isNotEmpty &&
+          (last == null ||
+              DateTime.now().difference(last) > const Duration(days: 1))) {
+        final byTitle = <String, List<JItem>>{};
+        for (final t in await client.allSongs()) {
+          (byTitle[_plain(t.name)] ??= []).add(t);
+        }
+        for (final id in left) {
+          final old = entries[id]?.track;
+          if (old == null) continue;
+          final t = find(old, byTitle[_plain(old.name)] ?? const []);
+          if (t != null) {
+            moved[id] = t;
+            taken.add(t.id);
+          }
+        }
+        _fullSearchAt = DateTime.now();
+      }
+      final unused = applyMoved(moved, movedPlaylists);
+      revision++;
+      await _save();
+      // Doubles : la même chanson est déjà là sous son nouvel identifiant.
+      for (final path in unused) {
+        final f = File(path);
+        if (await f.exists()) await f.delete();
+      }
+      _relinked = true;
+      notifyListeners();
+    } catch (e) {
+      debugPrint('Téléchargements à rattacher : $e');
+    } finally {
+      _relinking = false;
+    }
+  }
+
+  static String _plain(String? s) => (s ?? '')
+      .toLowerCase()
+      .replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ')
+      .trim();
+
+  static Set<String> _artistsOf(JItem t) => {
+    for (final a in [...t.artists, ?t.albumArtist])
+      for (final x in a.split(RegExp(r'[,;/&]'))) _plain(x),
+  }..remove('');
+
+  static bool _sameArtist(JItem a, JItem b) =>
+      _artistsOf(a).intersection(_artistsOf(b)).isNotEmpty;
+
+  static bool _closeDuration(JItem a, JItem b, int seconds) {
+    final x = a.duration, y = b.duration;
+    if (x == null || y == null) return false;
+    return (x - y).abs() <= Duration(seconds: seconds);
+  }
+
+  /// Le morceau de [candidates] qui est la même chanson que [old] (titre,
+  /// artiste et durée), ou null. De préférence un morceau qui n'est pas déjà
+  /// téléchargé ([have]), puis du même album.
+  @visibleForTesting
+  static JItem? matchMoved(
+    JItem old,
+    List<JItem> candidates, [
+    Set<String> have = const {},
+  ]) {
+    final same = [
+      for (final t in candidates)
+        if (_plain(t.name) == _plain(old.name) &&
+            _sameArtist(old, t) &&
+            _closeDuration(old, t, 3))
+          t,
+    ];
+    bool album(JItem t) => _plain(t.album) == _plain(old.album);
+    final free = same.where((t) => !have.contains(t.id));
+    return free.where(album).firstOrNull ??
+        free.firstOrNull ??
+        same.where(album).firstOrNull ??
+        same.firstOrNull;
+  }
+
+  /// Remplace les anciens identifiants par les nouveaux ([moved] : morceaux,
+  /// [movedPlaylists] : playlists). Renvoie les fichiers devenus inutiles.
+  @visibleForTesting
+  List<String> applyMoved(
+    Map<String, JItem> moved,
+    Map<String, JItem> movedPlaylists,
+  ) {
+    final unused = <String>[];
+    moved.forEach((oldId, t) {
+      final e = entries.remove(oldId);
+      if (e == null) return;
+      if (entries.containsKey(t.id)) {
+        unused.add(e.file);
+        return;
+      }
+      entries[t.id] = DownloadEntry(
+        track: t,
+        file: e.file,
+        bytes: e.bytes,
+        kbps: e.kbps,
+      );
+      final cover = covers[e.track.imageItemId];
+      final img = t.imageItemId;
+      if (cover != null && img != null) covers.putIfAbsent(img, () => cover);
+    });
+    for (final d in playlists.values.toList()) {
+      final p = movedPlaylists[d.id];
+      final ids = [for (final id in d.trackIds) moved[id]?.id ?? id];
+      if (p == null) {
+        playlists[d.id] = DownloadedPlaylist(d.id, d.name, ids);
+      } else {
+        playlists.remove(d.id);
+        playlists.putIfAbsent(
+          p.id,
+          () => DownloadedPlaylist(p.id, p.displayName, ids),
+        );
+      }
+    }
+    return unused;
+  }
 
   bool _fillingGenres = false;
 
@@ -508,7 +708,9 @@ class DownloadStore extends ChangeNotifier {
     final used = {for (final e in entries.values) e.track.imageItemId};
     for (final img in covers.keys.toList()) {
       if (used.contains(img)) continue;
-      final f = File(covers.remove(img)!);
+      final path = covers.remove(img)!;
+      if (covers.containsValue(path)) continue; // sert à un autre album
+      final f = File(path);
       if (await f.exists()) await f.delete();
     }
     revision++;

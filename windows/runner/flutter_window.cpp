@@ -1,8 +1,23 @@
 #include "flutter_window.h"
 
+#include <flutter/standard_method_codec.h>
+
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
+
+namespace {
+
+// Fin forcée si l'application ne répond pas à la demande de fermeture.
+constexpr UINT_PTR kExitTimer = 0x4A4D;
+constexpr UINT kExitTimeoutMs = 4000;
+
+// Fin immédiate : tout est déjà arrêté et enregistré. La destruction normale
+// du moteur Flutter plante dans le greffon audio_service_win, qui se
+// débranche d'un moteur déjà détruit.
+void QuitNow() { ::TerminateProcess(::GetCurrentProcess(), 0); }
+
+}  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -25,6 +40,20 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  app_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "app.jellymusic/app",
+          &flutter::StandardMethodCodec::GetInstance());
+  app_channel_->SetMethodCallHandler([this](const auto& call, auto result) {
+    if (call.method_name() == "hookTaskRemoved") {
+      dart_ready_ = true;
+      result->Success(flutter::EncodableValue(true));
+    } else if (call.method_name() == "exit") {
+      QuitNow();
+    } else {
+      result->NotImplemented();
+    }
+  });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -51,6 +80,16 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_CLOSE) {
+    if (!dart_ready_) QuitNow();
+    ::ShowWindow(hwnd, SW_HIDE);
+    ::SetTimer(hwnd, kExitTimer, kExitTimeoutMs, nullptr);
+    app_channel_->InvokeMethod("taskRemoved", nullptr);
+    return 0;
+  }
+  if (message == WM_ENDSESSION && wparam) QuitNow();
+  if (message == WM_TIMER && wparam == kExitTimer) QuitNow();
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

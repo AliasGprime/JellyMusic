@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:ota_update/ota_update.dart';
 
+import '../device.dart';
+import 'desktop_install.dart';
 import 'updater.dart';
 
 /// Vérifie les mises à jour. Au démarrage ([manual] = false), ne dit rien
@@ -67,7 +69,7 @@ Future<void> showUpdateDialog(BuildContext context, AppRelease r) async {
           children: [
             Text(
               'Version ${r.version} (vous avez la $installed)'
-              '${r.apkSize > 0 ? ' · ${(r.apkSize / 1048576).toStringAsFixed(1)} Mo' : ''}',
+              '${r.fileSize > 0 ? ' · ${(r.fileSize / 1048576).toStringAsFixed(1)} Mo' : ''}',
               style: Theme.of(context).textTheme.titleSmall,
             ),
             if (r.notes.isNotEmpty) ...[
@@ -132,16 +134,43 @@ class _DownloadDialogState extends State<_DownloadDialog> {
       _progress = null;
       _status = 'Téléchargement…';
     });
+    if (isDesktop) {
+      _installDesktop();
+      return;
+    }
     try {
       _sub = OtaUpdate()
           .execute(
-            widget.release.apkUrl,
+            widget.release.fileUrl,
             destinationFilename: 'jellymusic-${widget.release.version}.apk',
             sha256checksum: widget.release.sha256,
           )
           .listen(_onEvent, onError: (e) => _fail('$e'));
     } catch (e) {
       _fail('$e');
+    }
+  }
+
+  /// Windows et Linux : les fichiers sont remplacés, puis JellyMusic se
+  /// relance.
+  Future<void> _installDesktop() async {
+    try {
+      await installDesktopUpdate(
+        widget.release.fileUrl,
+        sha256Hex: widget.release.sha256,
+        cancelled: () => !mounted,
+        onProgress: (p) {
+          if (!mounted) return;
+          setState(() {
+            _progress = p < 1 ? p : null;
+            _status = p < 1
+                ? 'Téléchargement… ${(p * 100).round()} %'
+                : 'Installation… JellyMusic va se relancer.';
+          });
+        },
+      );
+    } catch (e) {
+      _fail('$e'.replaceFirst('Exception: ', ''));
     }
   }
 

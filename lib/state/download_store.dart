@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
+import '../device.dart';
 import '../api/jellyfin_client.dart';
 import '../models.dart';
 import 'download_notification.dart';
@@ -108,7 +109,10 @@ class DownloadStore extends ChangeNotifier {
     // Bouton « Arrêter » de la notification.
     DownloadNotification.onCancel(cancel);
     try {
-      final base = await getApplicationDocumentsDirectory();
+      // Ordinateur : pas dans « Documents », visible de l'utilisateur.
+      final base = isDesktop
+          ? await getApplicationSupportDirectory()
+          : await getApplicationDocumentsDirectory();
       _dir = Directory('${base.path}/downloads');
       await Directory('${_dir!.path}/covers').create(recursive: true);
       final index = File('${_dir!.path}/index.json');

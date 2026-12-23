@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 
+import '../device.dart';
 import '../audio/android_eq.dart';
 import '../state/equalizer_store.dart';
 import '../state/player_controller.dart';
@@ -202,8 +203,8 @@ class QualityPanel extends StatelessWidget {
       ],
       onChanged: (v) => set(v == null || v == 0 ? null : v),
     );
-    // Navigateur : une seule qualité.
-    if (kIsWeb) {
+    // Navigateur, ordinateur : une seule qualité.
+    if (kIsWeb || isDesktop) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
         child: Column(
@@ -215,10 +216,21 @@ class QualityPanel extends StatelessWidget {
               pc.streamKbps,
               pc.setStreamKbps,
             ),
+            if (isDesktop)
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Appliquer même si téléchargé'),
+                subtitle: const Text(
+                  'Un morceau téléchargé en plus basse qualité est lu depuis '
+                  'le serveur, dans la qualité ci-dessus.',
+                ),
+                value: pc.wifiOverDownloads,
+                onChanged: pc.setWifiOverDownloads,
+              ),
             const SizedBox(height: 6),
             Text(
               '${help(pc.streamKbps)}\nS\'applique aux morceaux lancés ensuite. '
-              'Réglage gardé dans ce navigateur.',
+              '${isDesktop ? 'Réglages gardés sur' : 'Réglage gardé dans'} $thisDevice.',
               style: theme.textTheme.bodySmall,
             ),
           ],
@@ -328,11 +340,11 @@ class NormalizePanel extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
           child: Text(
-            '${kIsWeb ? 'La normalisation baisse surtout les morceaux trop forts : le gain de compensation remonte l\'ensemble (un limiteur évite la saturation).' : 'Sur téléphone, les morceaux trop forts sont baissés au niveau des autres.'} '
+            '${kIsWeb ? 'La normalisation baisse surtout les morceaux trop forts : le gain de compensation remonte l\'ensemble (un limiteur évite la saturation).' : 'Les morceaux trop forts sont baissés au niveau des autres.'} '
             'Morceaux pas encore mesurés par Jellyfin : '
             'correction moyenne de votre bibliothèque '
             '(${pc.fallbackGain.toStringAsFixed(1)} dB). '
-            '${kIsWeb ? 'Réglage gardé dans ce navigateur.' : 'Réglage gardé sur ce téléphone.'}',
+            'Réglage gardé ${kIsWeb ? 'dans' : 'sur'} $thisDevice.',
             style: theme.textTheme.bodySmall,
           ),
         ),
@@ -352,7 +364,7 @@ class CrossfadePanel extends StatelessWidget {
     if (!pc.crossfadeSupported) {
       return const ListTile(
         leading: Icon(Icons.swap_horiz),
-        title: Text('Fondu enchaîné : disponible dans la version web'),
+        title: Text('Fondu enchaîné : non disponible ici'),
       );
     }
     final s = pc.crossfadeSeconds;
@@ -399,7 +411,7 @@ class CrossfadePanel extends StatelessWidget {
           child: Text(
             'Pas de fondu quand vous changez de morceau vous-même, en '
             'répétition d\'un seul morceau ou pendant une boucle A-B. '
-            '${kIsWeb ? 'Réglage gardé dans ce navigateur.' : 'Réglage gardé sur ce téléphone.'}',
+            'Réglage gardé ${kIsWeb ? 'dans' : 'sur'} $thisDevice.',
             style: theme.textTheme.bodySmall,
           ),
         ),
@@ -420,11 +432,7 @@ class EqualizerPanel extends StatelessWidget {
     if (!eq.supported) {
       return const ListTile(
         leading: Icon(Icons.equalizer),
-        title: Text('Disponible dans la version web'),
-        subtitle: Text(
-          'L\'égaliseur fonctionne dans le navigateur. Sur Android, utilisez '
-          'l\'égaliseur du téléphone.',
-        ),
+        title: Text('Égaliseur non disponible ici'),
       );
     }
     if (eq.loading) {
@@ -439,11 +447,11 @@ class EqualizerPanel extends StatelessWidget {
     final storageText = kIsWeb
         ? 'Réglages enregistrés dans ce navigateur : chaque appareil garde '
               'les siens.'
-        : 'Réglages enregistrés sur ce téléphone : chaque appareil garde '
+        : 'Réglages enregistrés sur $thisDevice : chaque appareil garde '
               'les siens.';
     // Android : l'égaliseur du téléphone a ses propres bandes.
-    final bands = kIsWeb ? null : androidEqBands.value;
-    final phoneText = kIsWeb
+    final bands = kIsWeb || isDesktop ? null : androidEqBands.value;
+    final phoneText = kIsWeb || isDesktop
         ? ''
         : bands == null
         ? '\nSur Android, l\'égaliseur du téléphone s\'applique dès qu\'un '

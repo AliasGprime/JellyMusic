@@ -8,6 +8,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../device.dart';
 import '../api/jellyfin_client.dart';
 import '../audio/android_eq.dart';
 import '../audio/eq_bridge.dart';
@@ -22,6 +23,8 @@ import 'session.dart';
 class PlayerController extends ChangeNotifier {
   final Session session;
   final AudioPlayer player = AudioPlayer(
+    // Ordinateur : mpv envoie lui-même la clé d'accès, sans relais local.
+    useProxyForRequestHeaders: !isDesktop,
     // Android : égaliseur du téléphone (réglages de l'égaliseur JellyMusic).
     audioPipeline: AudioPipeline(androidAudioEffects: [?androidEqualizer]),
     // Android : garder en mémoire la partie déjà écoutée (par défaut, rien
@@ -65,6 +68,7 @@ class PlayerController extends ChangeNotifier {
     AppExit.onTaskRemoved(() async {
       downloads?.cancel();
       await stop();
+      await _stopReport; // laisser partir l'avis au serveur
     });
     final audioSession = await AudioSession.instance;
     await audioSession.configure(const AudioSessionConfiguration.music());
@@ -140,7 +144,7 @@ class PlayerController extends ChangeNotifier {
     _subs.add(player.currentIndexStream.listen((_) => _skipUnavailable()));
     session.addListener(_onSessionChanged);
     // Wi-Fi perdu en pleine écoute en qualité originale : pause et question.
-    if (!kIsWeb) {
+    if (!kIsWeb && !isDesktop) {
       final net = await _network();
       _lastNet = net == _Net.none ? null : net;
       _subs.add(
@@ -856,7 +860,7 @@ class PlayerController extends ChangeNotifier {
   /// Débit utilisé pour la file en cours (choisi au lancement de la
   /// lecture : celui des Paramètres, ou MP3 si on l'a préféré en données
   /// mobiles).
-  int? _queueKbps = kIsWeb ? null : 320;
+  int? _queueKbps = kIsWeb || isDesktop ? null : 320;
   int? get queueKbps => _queueKbps;
 
   /// Valeur spéciale : l'utilisateur a annulé.
@@ -898,7 +902,7 @@ class PlayerController extends ChangeNotifier {
   }
 
   static Future<_Net> _network() async {
-    if (kIsWeb) return _Net.wifi;
+    if (kIsWeb || isDesktop) return _Net.wifi;
     try {
       return _netOf(await Connectivity().checkConnectivity());
     } catch (_) {
@@ -994,7 +998,7 @@ class PlayerController extends ChangeNotifier {
   /// Vrai si le téléphone utilise les données mobiles (ni Wi-Fi, ni
   /// câble).
   static Future<bool> onMobileData() async {
-    if (kIsWeb) return false;
+    if (kIsWeb || isDesktop) return false;
     try {
       final r = await Connectivity().checkConnectivity();
       return r.contains(ConnectivityResult.mobile) &&
@@ -1042,9 +1046,9 @@ class PlayerController extends ChangeNotifier {
 
   /// Débit maximal du flux en kb/s (au-delà, conversion en MP3), ou null
   /// pour le fichier original. Sur téléphone : qualité en Wi-Fi. Par
-  /// défaut : original sur le web (réseau local), MP3 320 kb/s sur
-  /// téléphone.
-  int? streamKbps = kIsWeb ? null : 320;
+  /// défaut : original sur le web et sur ordinateur (réseau local), MP3
+  /// 320 kb/s sur téléphone.
+  int? streamKbps = kIsWeb || isDesktop ? null : 320;
 
   /// Téléphone : qualité en données mobiles.
   int? mobileKbps = 320;
@@ -1207,8 +1211,14 @@ class PlayerController extends ChangeNotifier {
   Future<void> stop() async {
     _endCrossfade();
     _reportStop();
-    await player.stop();
-    await player.clearAudioSources();
+    // Vider la file ne doit pas annoncer une nouvelle lecture au serveur.
+    _stopping = true;
+    try {
+      await player.stop();
+      await player.clearAudioSources();
+    } finally {
+      _stopping = false;
+    }
     _memClear();
     notifyListeners();
   }
@@ -1286,7 +1296,7 @@ class PlayerController extends ChangeNotifier {
   /// Nécessite deux lecteurs simultanés : version web, et Android (le
   /// second lecteur passe par l'aiguillage de audio/player_router.dart).
   bool get crossfadeSupported =>
-      kIsWeb || defaultTargetPlatform == TargetPlatform.android;
+      kIsWeb || isDesktop || defaultTargetPlatform == TargetPlatform.android;
 
   AudioPlayer? _tail;
   bool _tailReady = false;
@@ -1367,6 +1377,7 @@ class PlayerController extends ChangeNotifier {
     final tail = kIsWeb
         ? AudioPlayer()
         : AudioPlayer(
+            useProxyForRequestHeaders: !isDesktop,
             handleInterruptions: false,
             handleAudioSessionActivation: false,
             audioPipeline: AudioPipeline(androidAudioEffects: [?tailEq]),
@@ -1472,7 +1483,7 @@ class PlayerController extends ChangeNotifier {
   void _onTrackChanged() {
     // Morceau remplacé par une autre version (voir _replaceSources) : ce
     // n'est pas un changement de morceau.
-    if (_replacing) return;
+    if (_replacing || _stopping) return;
     // Changement de morceau hors fondu (suivant, précédent, choix dans la
     // file) : la traîne préparée ne sert plus.
     if (_rampTimer == null) _cancelTail();
@@ -1490,10 +1501,13 @@ class PlayerController extends ChangeNotifier {
     }
   }
 
+  bool _stopping = false;
+  Future<void>? _stopReport;
+
   void _reportStop() {
     final prev = _reportedId;
     if (prev != null && !LocalMusic.isLocal(prev)) {
-      _reporter?.reportStopped(prev, _lastPosition);
+      _stopReport = _reporter?.reportStopped(prev, _lastPosition);
     }
     _reportedId = null;
   }

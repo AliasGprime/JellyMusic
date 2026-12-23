@@ -23,7 +23,13 @@ class JellyfinException implements Exception {
 class JellyfinClient {
   static const clientName = 'JellyMusic';
   static const clientVersion = '1.0.0';
-  static String get deviceName => kIsWeb ? 'Navigateur web' : 'Android';
+  static String get deviceName => kIsWeb
+      ? 'Navigateur web'
+      : switch (defaultTargetPlatform) {
+          TargetPlatform.windows => 'Windows',
+          TargetPlatform.linux => 'Linux',
+          _ => 'Android',
+        };
 
   final String baseUrl;
   final String deviceId;

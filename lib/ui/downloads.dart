@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../device.dart';
 import '../models.dart';
 import '../state/download_store.dart';
 import '../state/player_controller.dart';
@@ -124,9 +125,9 @@ class _QualityDialogState extends State<_QualityDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
+            Text(
               'Qualité : plus elle est basse, moins les morceaux prennent de '
-              'place sur le téléphone.',
+              'place sur $theDevice.',
             ),
             const SizedBox(height: 8),
             RadioGroup<int>(
@@ -387,10 +388,10 @@ Future<void> _confirmRemovePlaylist(
   final ok = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
-      title: Text('Supprimer « ${p.name} » du téléphone ?'),
-      content: const Text(
-        'Les morceaux téléchargés de cette playlist seront supprimés du '
-        'téléphone (sauf ceux d\'une autre playlist téléchargée). La playlist '
+      title: Text('Supprimer « ${p.name} » $ofDevice ?'),
+      content: Text(
+        'Les morceaux téléchargés de cette playlist seront supprimés '
+        '$ofDevice (sauf ceux d\'une autre playlist téléchargée). La playlist '
         'reste sur le serveur.',
       ),
       actions: [
@@ -450,7 +451,8 @@ class DownloadsSettings extends StatelessWidget {
       return const ListTile(
         leading: Icon(Icons.download_outlined),
         title: Text(
-          'Téléchargements : disponibles dans l\'application Android',
+          'Téléchargements : disponibles dans les applications Android, '
+          'Windows et Linux',
         ),
       );
     }
@@ -500,9 +502,9 @@ Future<void> _confirmClearAll(BuildContext context) async {
     context: context,
     builder: (context) => AlertDialog(
       title: const Text('Supprimer tous les téléchargements ?'),
-      content: const Text(
-        'Tous les morceaux et playlists téléchargés seront effacés du '
-        'téléphone. Ils restent sur le serveur et pourront être retéléchargés.',
+      content: Text(
+        'Tous les morceaux et playlists téléchargés seront effacés '
+        '$ofDevice. Ils restent sur le serveur et pourront être retéléchargés.',
       ),
       actions: [
         TextButton(

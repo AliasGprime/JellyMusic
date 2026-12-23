@@ -6,7 +6,9 @@ import 'package:just_audio_background/just_audio_background.dart';
 import 'package:just_audio_platform_interface/just_audio_platform_interface.dart';
 import 'package:provider/provider.dart';
 
+import 'audio/desktop_audio.dart';
 import 'audio/player_router.dart';
+import 'device.dart';
 import 'state/download_store.dart';
 import 'state/equalizer_store.dart';
 import 'state/local_music.dart';
@@ -16,13 +18,21 @@ import 'state/session.dart';
 import 'ui/home_screen.dart';
 import 'ui/login_screen.dart';
 import 'ui/player_screen.dart';
+import 'update/desktop_install.dart';
 import 'update/update_dialog.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-    final native = JustAudioPlatform.instance;
-    // Lecture en arrière-plan, notification et contrôles sur l'écran verrouillé.
+  final android = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  if (isDesktop) prepareDesktopMediaControls();
+  if (android || isDesktop) {
+    final native = isDesktop
+        ? createDesktopAudio()
+        : JustAudioPlatform.instance;
+    JustAudioPlatform.instance = native;
+    // Lecture en arrière-plan, notification et contrôles sur l'écran
+    // verrouillé (Android) ; touches multimédias et contrôles du système
+    // (Windows, Linux).
     await JustAudioBackground.init(
       androidNotificationChannelId: 'app.jellymusic.audio',
       androidNotificationChannelName: 'Lecture de musique',
@@ -34,6 +44,7 @@ Future<void> main() async {
       native: native,
     );
   }
+  if (isDesktop) cleanUpOldFiles();
   final session = Session();
   await session.load();
   final downloads = DownloadStore(session);

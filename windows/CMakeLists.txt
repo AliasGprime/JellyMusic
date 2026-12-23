@@ -4,7 +4,7 @@ project(jellymusic LANGUAGES CXX)
 
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
-set(BINARY_NAME "jellymusic")
+set(BINARY_NAME "JellyMusic")
 
 # Explicitly opt in to modern CMake behaviors to avoid warnings with recent
 # versions of CMake.
@@ -31,6 +31,8 @@ set(CMAKE_CXX_FLAGS_PROFILE "${CMAKE_CXX_FLAGS_RELEASE}")
 
 # Use Unicode for all projects.
 add_definitions(-DUNICODE -D_UNICODE)
+# audio_service_win (C++/WinRT) still uses this header with recent compilers.
+add_definitions(-D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)
 
 # Compilation settings that should be applied to most targets.
 #
@@ -86,6 +88,28 @@ if(PLUGIN_BUNDLED_LIBRARIES)
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
     COMPONENT Runtime)
 endif()
+
+# libmpv (LGPL build), the audio engine. Kept in windows/libmpv/ (not in git),
+# downloaded when missing.
+set(LIBMPV_ARCHIVE "mpv-dev-lgpl-x86_64-20261221-git-af4a2cd749.7z")
+set(LIBMPV_DIR "${CMAKE_CURRENT_SOURCE_DIR}/libmpv")
+set(LIBMPV_OUT "${CMAKE_BINARY_DIR}/libmpv")
+file(DOWNLOAD
+  "https://github.com/zhongfly/mpv-winbuild/releases/download/2026-12-21-af4a2cd749/${LIBMPV_ARCHIVE}"
+  "${LIBMPV_DIR}/${LIBMPV_ARCHIVE}"
+  EXPECTED_HASH SHA256=32f644986efc0fe61088b572259d8897933c437a3825d08a1530687bd497e58a)
+if(NOT EXISTS "${LIBMPV_OUT}/libmpv-2.dll")
+  file(ARCHIVE_EXTRACT INPUT "${LIBMPV_DIR}/${LIBMPV_ARCHIVE}"
+    DESTINATION "${LIBMPV_OUT}")
+endif()
+install(FILES "${LIBMPV_OUT}/libmpv-2.dll"
+  DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
+
+# Visual C++ runtime next to the program: nothing to install on a new PC.
+set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
+include(InstallRequiredSystemLibraries)
+install(PROGRAMS ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS}
+  DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
 
 # Copy the native assets provided by the hook/build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/windows/")

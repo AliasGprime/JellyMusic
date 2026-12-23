@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:provider/provider.dart';
 
+import '../device.dart';
 import '../models.dart';
 import '../state/local_music.dart';
 import '../state/player_controller.dart';
@@ -437,7 +438,7 @@ void showSourceSheet(BuildContext context) {
             option(
               title: 'Version téléchargée',
               subtitle:
-                  '${PlayerController.qualityName(dl.kbps)} · sur le téléphone, '
+                  '${PlayerController.qualityName(dl.kbps)} · sur $theDevice, '
                   'sans données',
               icon: Icons.download_done,
               selected: pc.currentIsLocal,

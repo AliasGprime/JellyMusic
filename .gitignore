@@ -49,3 +49,6 @@ app.*.map.json
 
 # APK prÍts ‡ publier
 /dist/
+
+# libmpv pour Windows (t√©l√©charg√© par CMake)
+/windows/libmpv/

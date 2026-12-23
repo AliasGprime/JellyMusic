@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../device.dart';
 import '../models.dart';
 import '../state/download_store.dart';
 import '../state/local_music.dart';
@@ -404,12 +405,14 @@ class _OfflinePlaylistsState extends State<_OfflinePlaylists> {
     List<(String, List<JItem>, bool)> list,
   ) {
     if (list.isEmpty && local.isEmpty) {
-      return const Center(
+      return Center(
         child: Padding(
-          padding: EdgeInsets.all(24),
+          padding: const EdgeInsets.all(24),
           child: Text(
-            'Aucune playlist avec des morceaux téléchargés ou des chansons '
-            'du téléphone.',
+            isDesktop
+                ? 'Aucune playlist avec des morceaux téléchargés.'
+                : 'Aucune playlist avec des morceaux téléchargés ou des '
+                      'chansons du téléphone.',
             textAlign: TextAlign.center,
           ),
         ),
@@ -448,9 +451,7 @@ class _OfflinePlaylistsState extends State<_OfflinePlaylists> {
           ),
           title: Text(name),
           subtitle: Text(
-            n == 1
-                ? '1 morceau sur le téléphone'
-                : '$n morceaux sur le téléphone',
+            n == 1 ? '1 morceau sur $theDevice' : '$n morceaux sur $theDevice',
           ),
           onTap: () => Navigator.of(context).push(
             MaterialPageRoute(

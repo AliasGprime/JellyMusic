@@ -1,0 +1,22 @@
+JellyMusic pour Windows (version portable)
+==========================================
+
+Rien à installer : décompressez le dossier JellyMusic où vous voulez, puis
+lancez JellyMusic.exe. Tous les fichiers du dossier sont nécessaires.
+
+Demande Windows 10 ou 11 (64 bits).
+
+Au premier lancement, entrez l'adresse de votre serveur Jellyfin, votre nom
+d'utilisateur et votre mot de passe.
+
+Mises à jour : JellyMusic les propose lui-même et remplace ses fichiers.
+
+Pour l'enlever, effacez le dossier JellyMusic. Les réglages et les chansons
+téléchargées sont dans %APPDATA%\JellyMusic : effacez aussi ce dossier pour
+tout oublier.
+
+Si Windows affiche « Windows a protégé votre ordinateur » au premier
+lancement : « Informations complémentaires », puis « Exécuter quand même ».
+JellyMusic n'est pas signé par un éditeur payant.
+
+Lecture audio : libmpv (https://mpv.io), licence LGPL.
